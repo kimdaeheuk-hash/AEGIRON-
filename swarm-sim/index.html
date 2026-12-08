@@ -1,0 +1,457 @@
+<title>수중 군집 시뮬레이터</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an operations tool shown to colleagues
+   IDEA a nautical survey chart (ENC day and night palettes): white deep water, buff land, magenta for planning marks
+   PICTURE the live chart: survey zone, sonar swaths filling in, five AUVs, the relay buoy's acoustic range
+   COLOUR white sea, chart-ink navy, chart magenta, buff land; one hue per vehicle; night mode = ENC night
+   TYPE IBM Plex Sans KR 700 + 400
+   LAYOUT laptop: title with four figures, chart two thirds left, controls and fleet rows right; phone: title, chart, controls, rows, log */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#060b12);
+--ink:light-dark(#0d1b2a,#d6e2ee);
+--soft:light-dark(#566778,#8fa3b6);
+--line:light-dark(#d7e0e8,#1c2a38);
+--panel:light-dark(#f5f8fb,#0b1520);
+--shallow:light-dark(#d4eaf7,#0d2333);
+--land:light-dark(#f0dba6,#3a3122);
+--coast:light-dark(#8a6a2a,#a08452);
+--contour:light-dark(#9fc5de,#22415a);
+--mag:light-dark(#b8137f,#e266c8);
+--warn:light-dark(#a84f06,#f5a524);
+--bad:light-dark(#c81e1e,#f87171);
+--ok:light-dark(#0f7a50,#34d399);
+--v1:light-dark(#1d62c4,#62a0f2);
+--v2:light-dark(#cf6700,#f5a04a);
+--v3:light-dark(#2b8a3a,#62d474);
+--v4:light-dark(#6a3cc6,#ac90f4);
+--v5:light-dark(#0b88a8,#3cc8ea)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans KR",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(16px,2.4vw,28px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1320px;margin:0 auto}
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 40px;align-items:end}
+h1{font-size:clamp(28px,4vw,42px);line-height:1.05;letter-spacing:-.02em;margin:0;font-weight:700}
+.lede{margin:8px 0 0;color:var(--soft);max-width:62ch}
+.figs{display:grid;grid-template-columns:repeat(4,auto);gap:2px 28px}
+.fn{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.15}
+.fl{font-size:13px;color:var(--soft);white-space:nowrap}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:20px;align-items:start}
+.chart{position:relative;aspect-ratio:1.6;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--bg)}
+.chart canvas{position:absolute;inset:0;width:100%;height:100%}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--soft);margin-top:10px}
+.key i{display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:-1px;border-radius:2px}
+.note{font-size:13px;color:var(--soft);margin:6px 0 0}
+.side{display:grid;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
+h2{font-size:16px;margin:0 0 10px;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ctrl{display:grid;gap:12px}
+button,select{font:inherit;font-size:15px;min-height:42px;padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover,select:hover{border-color:var(--soft)}
+button:active{transform:translateY(1px)}
+button.pri{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;min-width:104px}
+button.hit{border-color:var(--bad);color:var(--bad);font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--mag);outline-offset:2px}
+label{font-size:14px;color:var(--soft)}
+.rng{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center}
+input[type=range]{width:100%;accent-color:var(--mag);height:28px}
+output{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)}
+.chk input{width:18px;height:18px;accent-color:var(--mag)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th{text-align:left;white-space:nowrap;font-weight:600;color:var(--soft);font-size:13px;padding:6px 5px;border-bottom:1px solid var(--line)}
+td{padding:7px 5px;border-bottom:1px solid var(--line);white-space:nowrap}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:0}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.sim{color:var(--mag)}
+.log{list-style:none;margin:0;padding:0;max-height:230px;overflow:auto;font-size:14px}
+.log li{padding:5px 0;border-bottom:1px solid var(--line)}
+.log time{color:var(--soft);font-variant-numeric:tabular-nums;margin-right:8px;white-space:nowrap}
+@media(max-width:1040px){.main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.fn{font-size:24px}}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px 12px;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:2px 0;display:flex;justify-content:space-between;gap:8px;white-space:normal}.stack td::before{content:attr(data-l);color:var(--soft)}.stack td:first-child{grid-column:1/-1}.stack td:first-child::before{content:none}}
+</style>
+
+<header class="band">
+  <div class="wrap top">
+    <div>
+      <h1>수중 군집 시뮬레이터</h1>
+      <p class="lede">무인 잠수정 5대가 조사 구역을 나눠 훑습니다. 물속에서는 음향통신이 자주 끊기므로 지도는 운용자가 실제로 아는 것, 곧 마지막 보고와 추정 위치로 그립니다.</p>
+    </div>
+    <div class="figs" aria-live="polite">
+      <div><div class="fn" id="fCov">0%</div><div class="fl">탐색 완료</div></div>
+      <div><div class="fn" id="fTime">T+00:00</div><div class="fl">임무 시간</div></div>
+      <div><div class="fn" id="fLink">5 / 5</div><div class="fl">통신 연결</div></div>
+      <div><div class="fn" id="fLost">0</div><div class="fl">손실 판정</div></div>
+    </div>
+  </div>
+</header>
+
+<main class="band" style="padding-top:0">
+  <div class="wrap main">
+    <section>
+      <div class="chart"><canvas id="cv" role="img" aria-label="조사 구역 해도 위에서 무인 잠수정 5대가 움직이는 시뮬레이션"></canvas></div>
+      <div class="key">
+        <span><i style="background:color-mix(in srgb,var(--v1) 35%,transparent)"></i>탐색 완료 구역 (기체별 색)</span>
+        <span><i style="border:1.5px dashed var(--mag)"></i>중계 부이 음향통신 범위</span>
+        <span><i style="border:1.5px dashed var(--soft);border-radius:50%"></i>통신 두절 중 위치 불확실 반경</span>
+      </div>
+      <p class="note">시뮬레이션 가정값: 기체 속도 1.5 m/s, 소나 탐색 폭 100 m, 음향통신 보고 5초 주기, 추정 위치가 통신 범위 안인데 60초간 응답이 없으면 손실 판정.</p>
+    </section>
+
+    <aside class="side">
+      <div class="panel ctrl">
+        <h2>운용</h2>
+        <div class="row">
+          <button class="pri" id="play">일시정지</button>
+          <select id="speed" aria-label="배속">
+            <option value="10">10배속</option>
+            <option value="30" selected>30배속</option>
+            <option value="60">60배속</option>
+            <option value="120">120배속</option>
+          </select>
+          <button id="reset">처음부터</button>
+        </div>
+        <div class="rng">
+          <label for="range">통신 반경</label>
+          <input id="range" type="range" min="300" max="1500" step="50" value="700">
+          <output id="rangeOut" for="range">700 m</output>
+        </div>
+        <div class="row">
+          <select id="pick" aria-label="고장 낼 기체">
+            <option value="0">V1</option><option value="1" selected>V2</option><option value="2">V3</option><option value="3">V4</option><option value="4">V5</option>
+          </select>
+          <button class="hit" id="kill">고장 주입</button>
+        </div>
+        <label class="chk"><input type="checkbox" id="truth">실제 위치도 표시 (시뮬레이터에서만 보이는 정보)</label>
+      </div>
+
+      <div class="panel">
+        <h2>선단 상태 (운용자 화면)</h2>
+        <div class="scroll">
+          <table class="stack">
+            <thead><tr><th>기체</th><th>상태</th><th>진행</th><th>배터리</th><th>마지막 보고</th><th>오차</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>운용 기록</h2>
+        <ol class="log" id="log"></ol>
+      </div>
+    </aside>
+  </div>
+</main>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const cv = $('#cv'), ctx = cv.getContext('2d');
+const WORLD = {w: 2400, h: 1500}, ZONE = {x: 300, y: 300, w: 1800, h: 1000}, GW = {x: 1200, y: 150};
+const N = 5, SW = 100, SPEED = 1.5, REPORT = 5, SILENCE = 60, CELL = 25, BAT_W = 89, BAT_WH = 800;
+const GX = Math.ceil(ZONE.w / CELL), GY = Math.ceil(ZONE.h / CELL);
+const LAND = [[0,0],[1060,0],[940,70],[760,95],[560,175],[330,215],[170,320],[0,370]];
+let S, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches, speed = 30, showTruth = false, logDirty = true;
+
+const fmt = t => { const m = Math.floor(t / 60), s = Math.floor(t % 60); return 'T+' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0'); };
+const addLog = (msg, cls = '') => { S.log.unshift({t: S.t, msg, cls}); if (S.log.length > 80) S.log.pop(); logDirty = true; };
+const retTarget = v => ({x: GW.x + (v.id - 2) * 18, y: GW.y + 16});
+
+function lanesFor(i) {
+  const sw = ZONE.w / N, k = Math.ceil(sw / SW), sp = sw / k, out = [];
+  for (let j = 0; j < k; j++) {
+    const x = ZONE.x + i * sw + sp * (j + .5), y0 = ZONE.y, y1 = ZONE.y + ZONE.h;
+    out.push(j % 2 === 0 ? {ax: x, ay: y0, bx: x, by: y1} : {ax: x, ay: y1, bx: x, by: y0});
+  }
+  return out;
+}
+
+function appendSurvey(v, lanes) {
+  if (v.li < v.legs.length && v.legs[v.li].ret) v.legs.length = v.li;
+  let px = v.x, py = v.y;
+  if (v.li < v.legs.length) { const L = v.legs[v.legs.length - 1]; px = L.bx; py = L.by; }
+  for (const s of lanes) {
+    v.legs.push({ax: px, ay: py, bx: s.ax, by: s.ay, survey: false});
+    v.legs.push({ax: s.ax, ay: s.ay, bx: s.bx, by: s.by, survey: true});
+    v.planSurvey += Math.hypot(s.bx - s.ax, s.by - s.ay);
+    px = s.bx; py = s.by;
+  }
+  v.retLogged = false;
+  if (v.state === 'done' || v.state === 'return') v.state = 'transit';
+}
+
+function reset() {
+  S = {t: 0, R: +$('#range').value, cov: new Int8Array(GX * GY).fill(-1), covN: 0, log: [], v: [], done: false, lost: 0};
+  for (let i = 0; i < N; i++) {
+    const v = {id: i, name: 'V' + (i + 1), x: GW.x + (i - 2) * 18, y: GW.y + 16, h: Math.PI / 2, legs: [], li: 0,
+      state: 'transit', fault: false, nav: 2, bat: 100, inR: true, was: true, lastSend: -99, queued: 0,
+      pending: [], lost: false, planSurvey: 0, sdone: 0, retLogged: false};
+    appendSurvey(v, lanesFor(i));
+    v.op = {x: v.x, y: v.y, t: 0, li: 0, nav: 2, state: 'transit', prog: 0, bat: 100};
+    S.v.push(v);
+  }
+  addLog('임무 시작: 조사 구역 1.8 × 1.0 km를 5개 구역으로 나눠 기체마다 배정');
+}
+
+function mark(v) {
+  const r = SW / 2, r2 = r * r;
+  const gx0 = Math.max(0, Math.floor((v.x - r - ZONE.x) / CELL)), gx1 = Math.min(GX - 1, Math.floor((v.x + r - ZONE.x) / CELL));
+  const gy0 = Math.max(0, Math.floor((v.y - r - ZONE.y) / CELL)), gy1 = Math.min(GY - 1, Math.floor((v.y + r - ZONE.y) / CELL));
+  for (let gy = gy0; gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) {
+    const k = gy * GX + gx; if (S.cov[k] >= 0) continue;
+    const cx = ZONE.x + (gx + .5) * CELL - v.x, cy = ZONE.y + (gy + .5) * CELL - v.y;
+    if (cx * cx + cy * cy <= r2) { S.cov[k] = v.id; S.covN++; }
+  }
+}
+
+function walk(v, d) {
+  let x = v.op.x, y = v.op.y, i = v.op.li, h = v.h;
+  while (d > 0 && i < v.legs.length) {
+    const L = v.legs[i], dx = L.bx - x, dy = L.by - y, l = Math.hypot(dx, dy);
+    if (l > 1e-6) h = Math.atan2(dy, dx);
+    if (l <= d) { x = L.bx; y = L.by; d -= l; i++; } else { x += dx / l * d; y += dy / l * d; d = 0; }
+  }
+  if (d > 0) {
+    const T = retTarget(v), dx = T.x - x, dy = T.y - y, l = Math.hypot(dx, dy);
+    if (l > 1e-6) { h = Math.atan2(dy, dx); const m = Math.min(l, d); x += dx / l * m; y += dy / l * m; }
+  }
+  return {x, y, h, i};
+}
+const est = v => v.lost ? {x: v.op.x, y: v.op.y, h: v.h, i: v.op.li} : walk(v, SPEED * (S.t - v.op.t));
+const uncert = v => v.op.nav + 0.03 * SPEED * (S.t - v.op.t);
+
+function reassign(v) {
+  const lanes = [];
+  for (let i = v.op.li; i < v.legs.length; i++) {
+    const L = v.legs[i]; if (!L.survey) continue;
+    if (i === v.op.li) { if (Math.hypot(L.bx - v.op.x, L.by - v.op.y) > 10) lanes.push({ax: v.op.x, ay: v.op.y, bx: L.bx, by: L.by}); }
+    else lanes.push({ax: L.ax, ay: L.ay, bx: L.bx, by: L.by});
+  }
+  lanes.push(...v.pending); v.pending = []; v.legs.length = Math.min(v.legs.length, v.op.li);
+  const alive = S.v.filter(u => !u.lost);
+  if (!lanes.length) { addLog(v.name + '의 남은 조사 레인이 없어 재할당 생략'); return; }
+  if (!alive.length) { addLog('남은 기체가 없어 재할당할 수 없음', 'bad'); return; }
+  const load = new Map(alive.map(u => [u, u.planSurvey - u.sdone + u.pending.length * ZONE.h])), give = new Map(alive.map(u => [u, []]));
+  for (const L of lanes) {
+    let best = alive[0]; for (const u of alive) if (load.get(u) < load.get(best)) best = u;
+    give.get(best).push(L); load.set(best, load.get(best) + Math.hypot(L.bx - L.ax, L.by - L.ay));
+  }
+  for (const [u, ls] of give) {
+    if (!ls.length) continue;
+    if (u.inR && !u.fault) { appendSurvey(u, ls); addLog(`${u.name}에 레인 ${ls.length}개 즉시 전달`, 'ok'); }
+    else { u.pending.push(...ls); addLog(`${u.name}는 통신 범위 밖: 레인 ${ls.length}개를 다음 접촉 때 전달`, 'warn'); }
+  }
+}
+
+function step(dt) {
+  S.t += dt;
+  for (const v of S.v) {
+    if (v.fault) continue;
+    let rem = SPEED * dt, moved = 0;
+    while (rem > 1e-9 && v.li < v.legs.length) {
+      const L = v.legs[v.li], dx = L.bx - v.x, dy = L.by - v.y, d = Math.hypot(dx, dy), m = Math.min(d, rem);
+      if (d > 1e-6) { v.h = Math.atan2(dy, dx); v.x += dx / d * m; v.y += dy / d * m; }
+      rem -= m; moved += m;
+      if (L.survey) { v.sdone += m; mark(v); }
+      if (d <= m + 1e-9) v.li++;
+    }
+    if (v.li >= v.legs.length) {
+      const T = retTarget(v);
+      if (Math.hypot(T.x - v.x, T.y - v.y) > 1) {
+        v.legs.push({ax: v.x, ay: v.y, bx: T.x, by: T.y, survey: false, ret: true}); v.state = 'return';
+        if (!v.retLogged) { addLog(v.name + ' 배정 레인 완료, 부이로 복귀'); v.retLogged = true; }
+      } else v.state = 'done';
+    } else v.state = v.legs[v.li].survey ? 'survey' : v.legs[v.li].ret ? 'return' : 'transit';
+    if (!v.inR) v.nav += 0.01 * moved;
+    v.bat = Math.max(0, v.bat - BAT_W * dt / (BAT_WH * 3600) * 100);
+    v.inR = Math.hypot(v.x - GW.x, v.y - GW.y) <= S.R;
+    if (v.inR) {
+      const back = !v.was;
+      if (back) addLog(`${v.name} 재연결${v.queued ? ': 밀린 상태 보고 ' + v.queued + '건 일괄 전송' : ''}`, 'ok');
+      if (back || S.t - v.lastSend >= REPORT) {
+        v.nav = Math.min(v.nav, 2); v.lastSend = S.t; v.queued = 0;
+        v.op = {x: v.x, y: v.y, t: S.t, li: v.li, nav: v.nav, state: v.state, prog: v.sdone / v.planSurvey, bat: v.bat};
+        if (v.pending.length) { const n = v.pending.length; appendSurvey(v, v.pending); v.pending = []; addLog(`${v.name} 재할당 레인 ${n}개 수신`, 'ok'); v.op.li = v.li; }
+      }
+    } else {
+      if (v.was) addLog(`${v.name} 음향통신 두절, 계획대로 자율 조사 계속`, 'warn');
+      if (S.t - v.lastSend >= REPORT) { v.queued++; v.lastSend = S.t; }
+    }
+    v.was = v.inR;
+  }
+  for (const v of S.v) {
+    if (v.lost) continue;
+    const age = S.t - v.op.t, e = est(v);
+    if (age > SILENCE && Math.hypot(e.x - GW.x, e.y - GW.y) <= S.R - 30) {
+      v.lost = true; S.lost++; addLog(`${v.name} 범위 안 추정인데 ${Math.round(age)}초째 응답 없음: 손실 판정, 남은 레인 재할당`, 'bad'); reassign(v);
+    }
+  }
+  if (!S.done && S.v.every(v => v.lost || (v.state === 'done' && !v.pending.length))) {
+    S.done = true; playing = false; addLog(`임무 완료: 탐색 ${(100 * S.covN / (GX * GY)).toFixed(1)}%`, 'ok');
+  }
+}
+
+// colours resolved from CSS tokens so the canvas follows light and dark themes
+const NAMES = ['bg','ink','soft','line','shallow','land','coast','contour','mag','bad','v1','v2','v3','v4','v5'];
+const probe = document.createElement('span'); probe.hidden = true; document.body.appendChild(probe);
+let C = {};
+function readColors() {
+  probe.hidden = false; probe.style.position = 'absolute'; probe.style.visibility = 'hidden';
+  for (const n of NAMES) { probe.style.color = `var(--${n})`; C[n] = getComputedStyle(probe).color; }
+  probe.hidden = true;
+}
+readColors();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
+const themeObs = new MutationObserver(readColors); themeObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+
+let rnd = 7; const R = () => (rnd = rnd * 16807 % 2147483647) / 2147483647;
+const CONTOURS = [[560, '20 m'], [860, '40 m'], [1160, '60 m']].map(([y0, lab]) => {
+  const pts = []; for (let x = -50; x <= WORLD.w + 50; x += 120) pts.push([x, y0 + Math.sin(x / 310 + y0) * 34 + (R() - .5) * 26]);
+  return {pts, lab, y0};
+});
+
+let W = 0, H = 0;
+function fit() { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; W = r.width; H = r.height; cv.width = Math.round(W * d); cv.height = Math.round(H * d); ctx.setTransform(d, 0, 0, d, 0, 0); }
+const ro = new ResizeObserver(fit); ro.observe(cv);
+
+function label(t, x, y, col, align = 'left', size = 13, weight = 400) {
+  ctx.font = `${weight} ${size}px "IBM Plex Sans KR", system-ui, sans-serif`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 4; ctx.strokeStyle = C.bg; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y);
+}
+
+function draw() {
+  if (!W) return;
+  const sc = Math.min(W / WORLD.w, H / WORLD.h), ox = (W - WORLD.w * sc) / 2, oy = (H - WORLD.h * sc) / 2;
+  const X = x => ox + x * sc, Y = y => oy + y * sc, small = W < 560;
+  ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = C.contour; ctx.lineWidth = 1;
+  for (const c of CONTOURS) {
+    ctx.beginPath(); c.pts.forEach(([x, y], k) => k ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))); ctx.stroke();
+    label(c.lab, X(2310), Y(c.y0 - 22), C.contour, 'center', 12);
+  }
+  ctx.beginPath(); LAND.forEach(([x, y], k) => k ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))); ctx.closePath();
+  ctx.lineJoin = 'round'; ctx.lineWidth = 120 * sc; ctx.strokeStyle = C.shallow; ctx.stroke();
+  ctx.fillStyle = C.land; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = C.coast; ctx.stroke();
+  label('연안', X(260), Y(110), C.coast, 'center', 14, 600);
+  // acoustic range of the relay buoy
+  ctx.beginPath(); ctx.arc(X(GW.x), Y(GW.y), S.R * sc, 0, Math.PI * 2);
+  ctx.globalAlpha = .07; ctx.fillStyle = C.mag; ctx.fill(); ctx.globalAlpha = .75;
+  ctx.setLineDash([6, 5]); ctx.strokeStyle = C.mag; ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+  if (GW.y + S.R < WORLD.h - 30) label(`음향통신 범위 ${S.R} m`, X(GW.x), Y(GW.y + S.R) - 10, C.mag, 'center', 12);
+  // coverage cells
+  const cols = [C.v1, C.v2, C.v3, C.v4, C.v5];
+  ctx.globalAlpha = .3;
+  for (let k = 0; k < S.cov.length; k++) {
+    const o = S.cov[k]; if (o < 0) continue;
+    const gx = k % GX, gy = (k - gx) / GX; ctx.fillStyle = cols[o];
+    ctx.fillRect(X(ZONE.x + gx * CELL), Y(ZONE.y + gy * CELL), CELL * sc + .6, CELL * sc + .6);
+  }
+  ctx.globalAlpha = 1;
+  // survey zone and strip boundaries
+  ctx.strokeStyle = C.mag; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.globalAlpha = .45;
+  for (let i = 1; i < N; i++) { const x = ZONE.x + i * ZONE.w / N; ctx.beginPath(); ctx.moveTo(X(x), Y(ZONE.y)); ctx.lineTo(X(x), Y(ZONE.y + ZONE.h)); ctx.stroke(); }
+  ctx.globalAlpha = 1; ctx.setLineDash([9, 4]); ctx.lineWidth = 1.6; ctx.strokeRect(X(ZONE.x), Y(ZONE.y), ZONE.w * sc, ZONE.h * sc); ctx.setLineDash([]);
+  label('조사 구역 1.8 × 1.0 km', X(ZONE.x), Y(ZONE.y) - 11, C.mag, 'left', 13, 600);
+  if (!small) for (let i = 0; i < N; i++) label('구역 ' + (i + 1), X(ZONE.x + (i + .5) * ZONE.w / N), Y(ZONE.y + ZONE.h) + 13, C.soft, 'center', 12);
+  // remaining plan as known to the operator
+  for (const v of S.v) {
+    if (v.lost) continue;
+    const e = est(v); ctx.beginPath(); ctx.moveTo(X(e.x), Y(e.y));
+    for (let i = e.i; i < v.legs.length; i++) ctx.lineTo(X(v.legs[i].bx), Y(v.legs[i].by));
+    ctx.setLineDash([4, 4]); ctx.globalAlpha = .55; ctx.strokeStyle = cols[v.id]; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+  // relay buoy
+  ctx.beginPath(); ctx.arc(X(GW.x), Y(GW.y), 7, 0, Math.PI * 2); ctx.fillStyle = C.mag; ctx.fill();
+  ctx.beginPath(); ctx.arc(X(GW.x), Y(GW.y), 3, 0, Math.PI * 2); ctx.fillStyle = C.bg; ctx.fill();
+  label('중계 부이', X(GW.x) + 12, Y(GW.y) - 12, C.ink, 'left', 13, 600);
+  // vehicles
+  for (const v of S.v) {
+    const col = cols[v.id], e = est(v), age = S.t - v.op.t, px = X(e.x), py = Y(e.y);
+    if (showTruth && Math.hypot(v.x - e.x, v.y - e.y) > 8) {
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(X(v.x), Y(v.y)); ctx.strokeStyle = C.soft; ctx.setLineDash([2, 3]); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (v.lost) {
+      ctx.strokeStyle = C.bad; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(px - 7, py - 7); ctx.lineTo(px + 7, py + 7); ctx.moveTo(px + 7, py - 7); ctx.lineTo(px - 7, py + 7); ctx.stroke();
+      label(v.name + ' 손실 (마지막 보고)', px + 11, py, C.bad, 'left', 12, 600);
+    } else {
+      if (age > REPORT + 1) {
+        ctx.beginPath(); ctx.arc(px, py, Math.max(uncert(v) * sc, 9), 0, Math.PI * 2);
+        ctx.setLineDash([3, 3]); ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.save(); ctx.translate(px, py); ctx.rotate(e.h);
+      ctx.beginPath(); ctx.ellipse(0, 0, 10, 3.8, 0, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(-13, -4.5); ctx.lineTo(-13, 4.5); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      label(v.name, px + 10, py - 11, col, 'left', 13, 700);
+    }
+    if (showTruth) {
+      ctx.beginPath(); ctx.arc(X(v.x), Y(v.y), 4, 0, Math.PI * 2); ctx.fillStyle = v.fault ? C.bad : C.ink; ctx.fill();
+      if (v.fault) label('실제: 고장', X(v.x) + 8, Y(v.y) + 12, C.bad, 'left', 12, 600);
+    }
+  }
+  // scale bar and north mark
+  const sx = X(90), sy = Y(1440), sl = 500 * sc;
+  ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(sx, sy - 5); ctx.lineTo(sx, sy); ctx.lineTo(sx + sl, sy); ctx.lineTo(sx + sl, sy - 5); ctx.stroke();
+  label('500 m', sx + sl / 2, sy - 11, C.ink, 'center', 12);
+  const nx = X(2330), ny = Y(70);
+  ctx.beginPath(); ctx.moveTo(nx, ny - 14); ctx.lineTo(nx + 6, ny + 4); ctx.lineTo(nx, ny); ctx.lineTo(nx - 6, ny + 4); ctx.closePath(); ctx.fillStyle = C.ink; ctx.fill();
+  label('N', nx, ny + 16, C.ink, 'center', 12, 700);
+}
+
+const STATE_TXT = {survey: '조사 중', transit: '이동 중', return: '복귀 중', done: '부이 대기'};
+function ui() {
+  $('#fCov').textContent = (100 * S.covN / (GX * GY)).toFixed(1) + '%';
+  $('#fTime').textContent = fmt(S.t);
+  $('#fLink').textContent = S.v.filter(v => !v.lost && S.t - v.op.t <= REPORT + 1).length + ' / ' + N;
+  $('#fLost').textContent = S.lost;
+  $('#play').textContent = S.done ? '다시 실행' : playing ? '일시정지' : '재생';
+  $('#rows').innerHTML = S.v.map(v => {
+    const age = S.t - v.op.t; let txt, cls;
+    if (v.lost) { txt = '손실 판정'; cls = 'bad'; }
+    else if (age <= REPORT + 1) { txt = STATE_TXT[v.op.state]; cls = 'ok'; }
+    else { txt = '두절 · 자율 ' + (v.op.state === 'survey' ? '조사' : '이동'); cls = 'warn'; }
+    if (v.pending.length) txt += ` · 전달 대기 ${v.pending.length}`;
+    if (showTruth && v.fault && !v.lost) txt += ' (실제: 고장)';
+    const rep = age < 1.5 ? '방금' : Math.round(age) + '초 전';
+    return `<tr><td data-l="기체"><span class="dot" style="background:var(--v${v.id + 1})"></span>${v.name}</td>` +
+      `<td data-l="상태" class="${cls}">${txt}</td><td data-l="진행">${Math.round(100 * v.op.prog)}%</td>` +
+      `<td data-l="배터리">${v.op.bat.toFixed(0)}%</td><td data-l="마지막 보고">${rep}</td><td data-l="오차">±${Math.round(v.lost ? v.op.nav : uncert(v))} m</td></tr>`;
+  }).join('');
+  if (logDirty) {
+    const ol = $('#log'); ol.textContent = '';
+    for (const e of S.log) { const li = document.createElement('li'), tm = document.createElement('time'), sp = document.createElement('span'); tm.textContent = fmt(e.t); sp.textContent = e.msg; if (e.cls) sp.className = e.cls; li.append(tm, sp); ol.append(li); }
+    logDirty = false;
+  }
+}
+
+$('#play').addEventListener('click', () => { if (S.done) { reset(); playing = true; } else playing = !playing; ui(); });
+$('#speed').addEventListener('change', e => { speed = +e.target.value; });
+$('#reset').addEventListener('click', () => { reset(); ui(); });
+$('#range').addEventListener('input', e => { S.R = +e.target.value; $('#rangeOut').textContent = S.R + ' m'; });
+$('#truth').addEventListener('change', e => { showTruth = e.target.checked; ui(); });
+$('#kill').addEventListener('click', () => {
+  const v = S.v[+$('#pick').value]; if (v.fault || v.lost || S.done) return;
+  v.fault = true; addLog(`[시뮬레이터] ${v.name} 추진기 고장 주입: 운용자 화면에는 아직 보이지 않음`, 'sim'); ui();
+});
+
+reset();
+for (let i = 0; i < 330; i++) step(1);   // open mid-mission so the first view already shows work in progress
+fit(); ui();
+let last = performance.now(), lastUI = 0;
+function frame(ts) {
+  const dt = Math.min(.1, (ts - last) / 1000); last = ts;
+  if (playing && !S.done) { let simDt = dt * speed; while (simDt > 1e-9) { const d = Math.min(1, simDt); step(d); simDt -= d; } }
+  draw();
+  if (ts - lastUI > 250) { ui(); lastUI = ts; }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>
