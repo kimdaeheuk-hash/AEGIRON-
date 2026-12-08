@@ -38,6 +38,7 @@ files = ["maios"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+pythonpath = [".", "tests"]
 
 [[tool.mypy.overrides]]
 module = ["asyncpg", "asyncpg.*", "shapely", "shapely.*", "yaml"]

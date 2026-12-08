@@ -1,0 +1,28 @@
+# Demo scenario from docs/mai-os/03-mvp-spec.md §0
+name: auv2_failure
+seed: 7
+duration_s: 3600
+area: {e_min: -600, e_max: 600, n_min: 0, n_max: 800}
+lane_spacing_m: 60
+comms:
+  station_e: 0
+  station_n: -100
+  acoustic_range_m: 800
+  rf_range_m: 5000
+  packet_loss: 0.1
+  report_interval_s: 5
+current: {e_mps: 0.08, n_mps: 0.05, noise_mps: 0.03}
+vehicles:
+  - {asset_id: AUV-1, kind: AUV, e: -30, n: -120}
+  - {asset_id: AUV-2, kind: AUV, e: -10, n: -120}
+  - {asset_id: AUV-3, kind: AUV, e: 10, n: -120}
+  - {asset_id: AUV-4, kind: AUV, e: 30, n: -120}
+  - asset_id: USV-1
+    kind: USV
+    e: 0
+    n: -150
+    speed_mps: 2.5
+    patrol: [[-650, -50], [-650, 850], [650, 850], [650, -50]]
+  - {asset_id: BUOY-1, kind: BUOY, e: 0, n: -100}
+failures:
+  - {t: 300, asset_id: AUV-2}
