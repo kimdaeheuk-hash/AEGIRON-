@@ -204,7 +204,7 @@ class Event(BaseModel):
 - **완료 조건:** §0의 시연 시나리오 1~7을 콘솔에서 수동으로 확인. Playwright 스모크 테스트(페이지 로드, 오류 없음, 승인 버튼 동작).
 
 ### M6. MAVLink 어댑터 (실장비 준비)
-- pymavlink로 ArduPilot SITL에 연결, §아키텍처 6의 메시지 → Observation 변환
+- pymavlink로 ArduPilot SITL에 연결, `02-architecture.md` §6의 메시지 → Observation 변환
 - 레인을 MAVLink 미션으로 업로드
 - **완료 조건:** SITL 기체가 콘솔에 LIVE로 나타난다. SITL을 멈추면 STALE → 규칙에 따라 OUT_OF_RANGE 또는 LOST_SUSPECT로 바뀐다.
 
