@@ -1,154 +1,219 @@
-<title>수중 군집 시뮬레이터</title>
+<title>수중 군집 운용 콘솔</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <style>
-/* VOICE work: an operations tool shown to colleagues
-   IDEA a nautical survey chart (ENC day and night palettes): white deep water, buff land, magenta for planning marks
-   PICTURE the live chart: survey zone, sonar swaths filling in, five AUVs, the relay buoy's acoustic range
-   COLOUR white sea, chart-ink navy, chart magenta, buff land; one hue per vehicle; night mode = ENC night
-   TYPE IBM Plex Sans KR 700 + 400
-   LAYOUT laptop: title with four figures, chart two thirds left, controls and fleet rows right; phone: title, chart, controls, rows, log */
+/* VOICE work: an operations console a founder demos to a review panel
+   IDEA a mission-control console: the map is the product, panels frame it, nothing decorative
+   PICTURE full-screen dark sea chart with depth shading, five vehicles with status chips, acoustic range glow
+   COLOUR night-ops navy surfaces, one teal signal colour for "link alive", amber for stale, red for lost; per-vehicle hues only for coverage
+   TYPE IBM Plex Sans KR for labels, IBM Plex Mono for every live number
+   LAYOUT desktop: top bar, fleet list | map | detail + feed, all in one viewport; tablet/phone: bar, map, then panels */
 :root{color-scheme:light dark;
---bg:light-dark(#ffffff,#060b12);
---ink:light-dark(#0d1b2a,#d6e2ee);
---soft:light-dark(#566778,#8fa3b6);
---line:light-dark(#d7e0e8,#1c2a38);
---panel:light-dark(#f5f8fb,#0b1520);
---shallow:light-dark(#d4eaf7,#0d2333);
---land:light-dark(#f0dba6,#3a3122);
---coast:light-dark(#8a6a2a,#a08452);
---contour:light-dark(#9fc5de,#22415a);
---mag:light-dark(#b8137f,#e266c8);
---warn:light-dark(#a84f06,#f5a524);
---bad:light-dark(#c81e1e,#f87171);
---ok:light-dark(#0f7a50,#34d399);
---v1:light-dark(#1d62c4,#62a0f2);
---v2:light-dark(#cf6700,#f5a04a);
---v3:light-dark(#2b8a3a,#62d474);
---v4:light-dark(#6a3cc6,#ac90f4);
---v5:light-dark(#0b88a8,#3cc8ea)}
+--bg:light-dark(#e9eef3,#05090f);
+--surface:light-dark(#ffffff,#0a1119);
+--surface2:light-dark(#f3f6f9,#0f1823);
+--raise:light-dark(#e8eef4,#152231);
+--line:light-dark(#d5dee7,#18263a);
+--ink:light-dark(#0e1a26,#e4edf6);
+--soft:light-dark(#566879,#8a9cb0);
+--faint:light-dark(#8a9aab,#4e6176);
+--accent:light-dark(#08887a,#3fe0c6);
+--warn:light-dark(#b25d00,#f3b440);
+--bad:light-dark(#cc2030,#ff5e66);
+--ok:light-dark(#08887a,#3fe0c6);
+--sea0:light-dark(#d6e8f4,#0c2233);
+--sea1:light-dark(#c4dcee,#081826);
+--sea2:light-dark(#b3d0e6,#040d17);
+--land:light-dark(#ece6d8,#161c22);
+--coast:light-dark(#9c8a62,#3a4b5c);
+--contour:light-dark(#9dc0da,#1a3550);
+--grid:light-dark(#b8cee0,#11233a);
+--v1:light-dark(#2563c9,#5aa2ff);
+--v2:light-dark(#c45f00,#ffa24d);
+--v3:light-dark(#21883c,#5edc78);
+--v4:light-dark(#6c3fd0,#b293ff);
+--v5:light-dark(#b8237a,#ff7ac4)}
 :root[data-theme=light]{color-scheme:light}
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans KR",system-ui,sans-serif;overflow-x:clip}
-.band{padding-block:clamp(16px,2.4vw,28px);padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
-.wrap{max-width:1320px;margin:0 auto}
-.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px 40px;align-items:end}
-h1{font-size:clamp(28px,4vw,42px);line-height:1.05;letter-spacing:-.02em;margin:0;font-weight:700}
-.lede{margin:8px 0 0;color:var(--soft);max-width:62ch}
-.figs{display:grid;grid-template-columns:repeat(4,auto);gap:2px 28px}
-.fn{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.15}
-.fl{font-size:13px;color:var(--soft);white-space:nowrap}
-.main{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:20px;align-items:start}
-.chart{position:relative;aspect-ratio:1.6;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--bg)}
-.chart canvas{position:absolute;inset:0;width:100%;height:100%}
-.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--soft);margin-top:10px}
-.key i{display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:-1px;border-radius:2px}
-.note{font-size:13px;color:var(--soft);margin:6px 0 0}
-.side{display:grid;gap:14px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
-h2{font-size:16px;margin:0 0 10px;font-weight:600}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.ctrl{display:grid;gap:12px}
-button,select{font:inherit;font-size:15px;min-height:42px;padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
-button:hover,select:hover{border-color:var(--soft)}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "IBM Plex Sans KR",system-ui,sans-serif;overflow-x:clip}
+.mono{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.app{display:grid;grid-template-rows:auto minmax(0,1fr);height:100dvh}
+/* top bar */
+.bar{display:flex;align-items:center;gap:14px 28px;flex-wrap:wrap;background:var(--surface);border-bottom:1px solid var(--line);
+  padding:10px max(16px,1.4vw,env(safe-area-inset-right,0px)) 10px max(16px,1.4vw,env(safe-area-inset-left,0px))}
+.brand{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.brand b{font-size:15px;letter-spacing:.14em;font-weight:700}
+.brand .sub{color:var(--soft);font-size:13px}
+.brand .sep{width:1px;height:18px;background:var(--line)}
+.stats{display:flex;gap:6px 26px;flex-wrap:wrap;margin-left:auto}
+.stat{display:grid;gap:1px}
+.stat .k{font-size:11px;color:var(--faint);letter-spacing:.04em;white-space:nowrap}
+.stat .v{font-size:17px;font-weight:600;white-space:nowrap;line-height:1.2}
+.pbar{display:block;width:120px;height:3px;background:var(--raise);border-radius:2px;overflow:hidden;margin-top:3px}
+.pbar b{display:block;height:100%;width:0;background:var(--accent)}
+.ctl{display:flex;gap:8px;align-items:center}
+button{font:inherit;color:var(--ink);background:var(--surface2);border:1px solid var(--line);border-radius:6px;min-height:36px;padding:0 12px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--faint)}
 button:active{transform:translateY(1px)}
-button.pri{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600;min-width:104px}
-button.hit{border-color:var(--bad);color:var(--bad);font-weight:600}
-button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--mag);outline-offset:2px}
-label{font-size:14px;color:var(--soft)}
-.rng{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center}
-input[type=range]{width:100%;accent-color:var(--mag);height:28px}
-output{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600}
-.chk{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)}
-.chk input{width:18px;height:18px;accent-color:var(--mag)}
-.scroll{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
-th{text-align:left;white-space:nowrap;font-weight:600;color:var(--soft);font-size:13px;padding:6px 5px;border-bottom:1px solid var(--line)}
-td{padding:7px 5px;border-bottom:1px solid var(--line);white-space:nowrap}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:0}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.sim{color:var(--mag)}
-.log{list-style:none;margin:0;padding:0;max-height:230px;overflow:auto;font-size:14px}
-.log li{padding:5px 0;border-bottom:1px solid var(--line)}
-.log time{color:var(--soft);font-variant-numeric:tabular-nums;margin-right:8px;white-space:nowrap}
-@media(max-width:1040px){.main{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:760px){.top{grid-template-columns:minmax(0,1fr)}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.fn{font-size:24px}}
-@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px 12px;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:2px 0;display:flex;justify-content:space-between;gap:8px;white-space:normal}.stack td::before{content:attr(data-l);color:var(--soft)}.stack td:first-child{grid-column:1/-1}.stack td:first-child::before{content:none}}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.pri{background:var(--accent);color:var(--surface);border-color:var(--accent);font-weight:600;min-width:92px}
+.seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-height:34px;padding:0 10px;background:var(--surface2);color:var(--soft)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed=true]{background:var(--raise);color:var(--ink);font-weight:600}
+/* main grid */
+.main{display:grid;grid-template-columns:272px minmax(0,1fr) 330px;min-height:0}
+.side{background:var(--surface);overflow:auto;min-height:0}
+.left{border-right:1px solid var(--line)}
+.right{border-left:1px solid var(--line);display:flex;flex-direction:column}
+.ph{display:flex;justify-content:space-between;align-items:baseline;padding:14px 16px 8px}
+.eyebrow{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--faint)}
+.ph .mono{font-size:12px;color:var(--soft)}
+/* fleet rows */
+.fleet{display:grid;padding:0 8px 12px;gap:2px}
+.unit{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;text-align:left;padding:10px;min-height:0;border:1px solid transparent;background:transparent;border-radius:8px}
+.unit:hover{background:var(--surface2);border-color:transparent}
+.unit[aria-pressed=true]{background:var(--raise);border-color:var(--line)}
+.u-id{font-weight:700;display:flex;align-items:center;gap:8px;font-size:14px}
+.u-dot{width:8px;height:8px;border-radius:2px;background:var(--c)}
+.u-st{justify-self:end;font-size:12px;font-weight:600}
+.u-bat{grid-column:1/-1;height:3px;background:var(--raise);border-radius:2px;overflow:hidden}
+.u-bat b{display:block;height:100%;background:var(--soft)}
+.u-meta{grid-column:1/-1;font-size:12px;color:var(--soft);display:flex;justify-content:space-between;gap:8px}
+[data-s=ok]{color:var(--ok)}[data-s=warn]{color:var(--warn)}[data-s=bad]{color:var(--bad)}
+.legend{padding:12px 16px 18px;border-top:1px solid var(--line);display:grid;gap:8px;font-size:12px;color:var(--soft)}
+.legend span{display:flex;align-items:center;gap:10px}
+.sw{flex:none;width:18px;height:12px;border-radius:3px}
+/* map */
+.map{position:relative;min-height:0;background:var(--sea1);overflow:hidden}
+.map canvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair}
+.toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);max-width:min(560px,calc(100% - 32px));background:var(--surface);border:1px solid var(--bad);border-left:4px solid var(--bad);
+  border-radius:8px;padding:10px 14px;font-size:13px;box-shadow:0 8px 30px rgb(0 0 0 / .35);display:none}
+.toast b{color:var(--bad);margin-right:6px}
+.toast.on{display:block;animation:drop .25s ease-out}
+@keyframes drop{from{opacity:0;transform:translate(-50%,-8px)}}
+.mode{position:absolute;left:14px;bottom:12px;font-size:11px;letter-spacing:.06em;color:var(--soft);background:var(--surface);border:1px solid var(--line);border-radius:5px;padding:4px 8px}
+/* detail */
+.panel{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.d-head{display:flex;align-items:center;justify-content:space-between;padding:0 16px 12px;gap:10px}
+.d-name{font-size:24px;font-weight:700;display:flex;align-items:center;gap:10px}
+.d-name i{width:12px;height:12px;border-radius:3px;background:var(--c)}
+.badge{font-size:12px;font-weight:600;padding:3px 9px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.kv{display:grid;grid-template-columns:1fr 1fr;margin:0 16px;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.kv>div{padding:9px 12px;background:var(--surface2)}
+.kv>div:nth-child(odd){border-right:1px solid var(--line)}
+.kv>div:nth-child(n+3){border-top:1px solid var(--line)}
+.kv dt{font-size:11px;color:var(--faint)}
+.kv dd{margin:0;font-size:16px;font-weight:600}
+.act{display:grid;gap:8px;padding:12px 16px 0}
+.danger{border-color:var(--bad);color:var(--bad);background:transparent;font-weight:600;min-height:40px}
+.danger:disabled{opacity:.4;cursor:default}
+.hint{font-size:12px;color:var(--soft);margin:0}
+.set{display:grid;gap:12px;padding:0 16px}
+.rng{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px;color:var(--soft)}
+input[type=range]{width:100%;accent-color:var(--accent);height:26px;margin:0}
+output{font-weight:600;color:var(--ink);white-space:nowrap}
+.tog{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--soft);cursor:pointer}
+.tog input{width:16px;height:16px;accent-color:var(--accent);margin:0}
+.feedwrap{flex:1;min-height:180px;display:flex;flex-direction:column}
+.feed{list-style:none;margin:0;padding:0 16px 16px;overflow:auto;flex:1;min-height:0}
+.feed li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:8px 0 8px 10px;border-bottom:1px solid var(--line);border-left:2px solid var(--line);font-size:13px}
+.feed li.ok{border-left-color:var(--ok)}.feed li.warn{border-left-color:var(--warn)}.feed li.bad{border-left-color:var(--bad)}.feed li.sim{border-left-color:var(--v5)}
+.feed time{color:var(--faint);font-size:12px}
+@media (max-width:1180px){
+  .app{height:auto}
+  .main{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  .map{grid-column:1/-1;order:-1;height:min(72vh,680px);min-height:380px}
+  .left,.right{border:0;border-top:1px solid var(--line)}
+  .left{border-right:1px solid var(--line)}
+  .feed{max-height:320px}
+}
+@media (max-width:720px){
+  .main{grid-template-columns:minmax(0,1fr)}
+  .left{border-right:0}
+  .map{height:max(320px,82vw)}
+  .stats{margin-left:0;width:100%;display:grid;grid-template-columns:repeat(4,auto);justify-content:space-between}
+  .stat .v{font-size:15px}.pbar{width:72px}
+  .brand .sub,.brand .sep{display:none}
+  .ctl{width:100%}.ctl .seg{flex:1}.ctl .seg button{flex:1}
+}
+@media (prefers-reduced-motion:reduce){.toast.on{animation:none}}
 </style>
 
-<header class="band">
-  <div class="wrap top">
-    <div>
-      <h1>수중 군집 시뮬레이터</h1>
-      <p class="lede">무인 잠수정 5대가 조사 구역을 나눠 훑습니다. 물속에서는 음향통신이 자주 끊기므로 지도는 운용자가 실제로 아는 것, 곧 마지막 보고와 추정 위치로 그립니다.</p>
+<div class="app">
+  <header class="bar">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path d="M11 2 20 7v8l-9 5-9-5V7z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 12.5c1.7-1.6 3.3-1.6 5 0s3.3 1.6 5 0" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <b>AEGIRON</b><span class="sep"></span><span class="sub">수중 군집 운용 · 시뮬레이션</span>
     </div>
-    <div class="figs" aria-live="polite">
-      <div><div class="fn" id="fCov">0%</div><div class="fl">탐색 완료</div></div>
-      <div><div class="fn" id="fTime">T+00:00</div><div class="fl">임무 시간</div></div>
-      <div><div class="fn" id="fLink">5 / 5</div><div class="fl">통신 연결</div></div>
-      <div><div class="fn" id="fLost">0</div><div class="fl">손실 판정</div></div>
+    <div class="stats" aria-live="polite">
+      <div class="stat"><span class="k">임무 시간</span><span class="v mono" id="fTime">T+00:00</span></div>
+      <div class="stat"><span class="k">탐색 완료</span><span class="v mono" id="fCov">0%</span><span class="pbar"><b id="fCovBar"></b></span></div>
+      <div class="stat"><span class="k">통신 연결</span><span class="v mono" id="fLink">5/5</span></div>
+      <div class="stat"><span class="k">손실 판정</span><span class="v mono" id="fLost">0</span></div>
     </div>
-  </div>
-</header>
-
-<main class="band" style="padding-top:0">
-  <div class="wrap main">
-    <section>
-      <div class="chart"><canvas id="cv" role="img" aria-label="조사 구역 해도 위에서 무인 잠수정 5대가 움직이는 시뮬레이션"></canvas></div>
-      <div class="key">
-        <span><i style="background:color-mix(in srgb,var(--v1) 35%,transparent)"></i>탐색 완료 구역 (기체별 색)</span>
-        <span><i style="border:1.5px dashed var(--mag)"></i>중계 부이 음향통신 범위</span>
-        <span><i style="border:1.5px dashed var(--soft);border-radius:50%"></i>통신 두절 중 위치 불확실 반경</span>
+    <div class="ctl">
+      <button class="pri" id="play">일시정지</button>
+      <div class="seg" role="group" aria-label="배속">
+        <button data-x="10" aria-pressed="false">10×</button><button data-x="30" aria-pressed="true">30×</button><button data-x="60" aria-pressed="false">60×</button><button data-x="120" aria-pressed="false">120×</button>
       </div>
-      <p class="note">시뮬레이션 가정값: 기체 속도 1.5 m/s, 소나 탐색 폭 100 m, 음향통신 보고 5초 주기, 추정 위치가 통신 범위 안인데 60초간 응답이 없으면 손실 판정.</p>
-    </section>
+      <button id="reset">처음부터</button>
+    </div>
+  </header>
 
-    <aside class="side">
-      <div class="panel ctrl">
-        <h2>운용</h2>
-        <div class="row">
-          <button class="pri" id="play">일시정지</button>
-          <select id="speed" aria-label="배속">
-            <option value="10">10배속</option>
-            <option value="30" selected>30배속</option>
-            <option value="60">60배속</option>
-            <option value="120">120배속</option>
-          </select>
-          <button id="reset">처음부터</button>
-        </div>
-        <div class="rng">
-          <label for="range">통신 반경</label>
-          <input id="range" type="range" min="300" max="1500" step="50" value="700">
-          <output id="rangeOut" for="range">700 m</output>
-        </div>
-        <div class="row">
-          <select id="pick" aria-label="고장 낼 기체">
-            <option value="0">V1</option><option value="1" selected>V2</option><option value="2">V3</option><option value="3">V4</option><option value="4">V5</option>
-          </select>
-          <button class="hit" id="kill">고장 주입</button>
-        </div>
-        <label class="chk"><input type="checkbox" id="truth">실제 위치도 표시 (시뮬레이터에서만 보이는 정보)</label>
-      </div>
-
-      <div class="panel">
-        <h2>선단 상태 (운용자 화면)</h2>
-        <div class="scroll">
-          <table class="stack">
-            <thead><tr><th>기체</th><th>상태</th><th>진행</th><th>배터리</th><th>마지막 보고</th><th>오차</th></tr></thead>
-            <tbody id="rows"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h2>운용 기록</h2>
-        <ol class="log" id="log"></ol>
+  <div class="main">
+    <aside class="side left">
+      <div class="ph"><span class="eyebrow">선단 · 운용자가 아는 상태</span><span class="mono" id="fleetCount">5대</span></div>
+      <div class="fleet" id="fleet"></div>
+      <div class="legend">
+        <span><i class="sw" style="background:color-mix(in srgb,var(--accent) 22%,transparent);border:1px dashed var(--accent)"></i>중계 부이 음향통신 범위</span>
+        <span><i class="sw" style="background:color-mix(in srgb,var(--v1) 30%,transparent)"></i>탐색 완료 구역 (기체별 색)</span>
+        <span><i class="sw" style="border:1.5px dashed var(--warn);border-radius:50%"></i>두절 중 위치 불확실 반경</span>
+        <span>속도 1.5 m/s · 탐색 폭 100 m · 5초마다 보고 · 범위 안 60초 무응답 = 손실</span>
       </div>
     </aside>
+
+    <section class="map" id="map">
+      <canvas id="cv" role="img" aria-label="조사 구역 해도 위에서 무인 잠수정 5대가 움직이는 운용 화면. 기체를 누르면 상세 정보가 열립니다."></canvas>
+      <div class="toast" id="toast" role="alert"></div>
+      <span class="mode">시뮬레이션 · 실제 기체 아님</span>
+    </section>
+
+    <aside class="side right">
+      <section class="panel" id="detail">
+        <div class="ph"><span class="eyebrow">선택 기체</span><span class="mono" id="dPos"></span></div>
+        <div class="d-head"><span class="d-name" id="dName"><i></i><span>V1</span></span><span class="badge" id="dBadge">조사 중</span></div>
+        <dl class="kv">
+          <div><dt>배터리</dt><dd class="mono" id="dBat">-</dd></div>
+          <div><dt>담당 진행</dt><dd class="mono" id="dProg">-</dd></div>
+          <div><dt>마지막 보고</dt><dd id="dAge">-</dd></div>
+          <div><dt>위치 오차</dt><dd class="mono" id="dErr">-</dd></div>
+          <div><dt>남은 레인</dt><dd id="dLanes">-</dd></div>
+          <div><dt>전달 대기</dt><dd id="dPend">-</dd></div>
+        </dl>
+        <div class="act">
+          <button class="danger" id="kill">이 기체에 고장 주입</button>
+          <p class="hint">고장은 시뮬레이터만 압니다. 운용자 화면은 보고가 끊긴 뒤에야 알아챕니다.</p>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="ph"><span class="eyebrow">환경</span></div>
+        <div class="set">
+          <label class="rng"><span>통신 반경</span><input id="range" type="range" min="300" max="1500" step="50" value="800"><output id="rangeOut" class="mono">800 m</output></label>
+          <label class="tog"><input type="checkbox" id="truth">실제 위치 겹쳐 보기 (시뮬레이터 전용 정보)</label>
+        </div>
+      </section>
+      <section class="feedwrap">
+        <div class="ph"><span class="eyebrow">운용 기록</span><span class="mono" id="feedCount"></span></div>
+        <ol class="feed" id="log"></ol>
+      </section>
+    </aside>
   </div>
-</main>
+</div>
 
 <script>
 {
@@ -157,13 +222,18 @@ const cv = $('#cv'), ctx = cv.getContext('2d');
 const WORLD = {w: 2400, h: 1500}, ZONE = {x: 300, y: 300, w: 1800, h: 1000}, GW = {x: 1200, y: 150};
 const N = 5, SW = 100, SPEED = 1.5, REPORT = 5, SILENCE = 60, CELL = 25, BAT_W = 89, BAT_WH = 800;
 const GX = Math.ceil(ZONE.w / CELL), GY = Math.ceil(ZONE.h / CELL);
-const LAND = [[0,0],[1060,0],[940,70],[760,95],[560,175],[330,215],[170,320],[0,370]];
-let S, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches, speed = 30, showTruth = false, logDirty = true;
+const LAND = [[-900,-900],[1100,-900],[1060,0],[940,70],[760,95],[560,175],[330,215],[170,320],[-900,560]];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let S, playing = !reduced, speed = 30, showTruth = false, logDirty = true, sel = 0, nowReal = 0, toastUntil = 0;
 
 const fmt = t => { const m = Math.floor(t / 60), s = Math.floor(t % 60); return 'T+' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0'); };
-const addLog = (msg, cls = '') => { S.log.unshift({t: S.t, msg, cls}); if (S.log.length > 80) S.log.pop(); logDirty = true; };
+const addLog = (msg, cls = '') => {
+  S.log.unshift({t: S.t, msg, cls}); if (S.log.length > 100) S.log.pop(); logDirty = true;
+  if (cls === 'bad') { const el = $('#toast'); el.innerHTML = ''; const b = document.createElement('b'); b.textContent = fmt(S.t); el.append(b, msg); el.classList.add('on'); toastUntil = nowReal + 7000; }
+};
 const retTarget = v => ({x: GW.x + (v.id - 2) * 18, y: GW.y + 16});
 
+/* ---------- simulation ---------- */
 function lanesFor(i) {
   const sw = ZONE.w / N, k = Math.ceil(sw / SW), sp = sw / k, out = [];
   for (let j = 0; j < k; j++) {
@@ -172,7 +242,6 @@ function lanesFor(i) {
   }
   return out;
 }
-
 function appendSurvey(v, lanes) {
   if (v.li < v.legs.length && v.legs[v.li].ret) v.legs.length = v.li;
   let px = v.x, py = v.y;
@@ -186,20 +255,19 @@ function appendSurvey(v, lanes) {
   v.retLogged = false;
   if (v.state === 'done' || v.state === 'return') v.state = 'transit';
 }
-
 function reset() {
+  toastUntil = 0; $('#toast').classList.remove('on');
   S = {t: 0, R: +$('#range').value, cov: new Int8Array(GX * GY).fill(-1), covN: 0, log: [], v: [], done: false, lost: 0};
   for (let i = 0; i < N; i++) {
     const v = {id: i, name: 'V' + (i + 1), x: GW.x + (i - 2) * 18, y: GW.y + 16, h: Math.PI / 2, legs: [], li: 0,
       state: 'transit', fault: false, nav: 2, bat: 100, inR: true, was: true, lastSend: -99, queued: 0,
-      pending: [], lost: false, planSurvey: 0, sdone: 0, retLogged: false};
+      pending: [], lost: false, planSurvey: 0, sdone: 0, retLogged: false, trail: [], pingAt: -1e9};
     appendSurvey(v, lanesFor(i));
     v.op = {x: v.x, y: v.y, t: 0, li: 0, nav: 2, state: 'transit', prog: 0, bat: 100};
     S.v.push(v);
   }
   addLog('임무 시작: 조사 구역 1.8 × 1.0 km를 5개 구역으로 나눠 기체마다 배정');
 }
-
 function mark(v) {
   const r = SW / 2, r2 = r * r;
   const gx0 = Math.max(0, Math.floor((v.x - r - ZONE.x) / CELL)), gx1 = Math.min(GX - 1, Math.floor((v.x + r - ZONE.x) / CELL));
@@ -210,7 +278,6 @@ function mark(v) {
     if (cx * cx + cy * cy <= r2) { S.cov[k] = v.id; S.covN++; }
   }
 }
-
 function walk(v, d) {
   let x = v.op.x, y = v.op.y, i = v.op.li, h = v.h;
   while (d > 0 && i < v.legs.length) {
@@ -226,6 +293,7 @@ function walk(v, d) {
 }
 const est = v => v.lost ? {x: v.op.x, y: v.op.y, h: v.h, i: v.op.li} : walk(v, SPEED * (S.t - v.op.t));
 const uncert = v => v.op.nav + 0.03 * SPEED * (S.t - v.op.t);
+const lanesLeft = v => { let n = 0; for (let i = v.op.li; i < v.legs.length; i++) if (v.legs[i].survey) n++; return n; };
 
 function reassign(v) {
   const lanes = [];
@@ -249,7 +317,6 @@ function reassign(v) {
     else { u.pending.push(...ls); addLog(`${u.name}는 통신 범위 밖: 레인 ${ls.length}개를 다음 접촉 때 전달`, 'warn'); }
   }
 }
-
 function step(dt) {
   S.t += dt;
   for (const v of S.v) {
@@ -274,10 +341,12 @@ function step(dt) {
     v.inR = Math.hypot(v.x - GW.x, v.y - GW.y) <= S.R;
     if (v.inR) {
       const back = !v.was;
-      if (back) addLog(`${v.name} 재연결${v.queued ? ': 밀린 상태 보고 ' + v.queued + '건 일괄 전송' : ''}`, 'ok');
+      if (back) { addLog(`${v.name} 재연결${v.queued ? ': 밀린 상태 보고 ' + v.queued + '건 일괄 전송' : ''}`, 'ok'); v.pingAt = nowReal; }
       if (back || S.t - v.lastSend >= REPORT) {
         v.nav = Math.min(v.nav, 2); v.lastSend = S.t; v.queued = 0;
         v.op = {x: v.x, y: v.y, t: S.t, li: v.li, nav: v.nav, state: v.state, prog: v.sdone / v.planSurvey, bat: v.bat};
+        const tl = v.trail[v.trail.length - 1];
+        if (!tl || Math.hypot(tl.x - v.x, tl.y - v.y) > 30) { v.trail.push({x: v.x, y: v.y}); if (v.trail.length > 60) v.trail.shift(); }
         if (v.pending.length) { const n = v.pending.length; appendSurvey(v, v.pending); v.pending = []; addLog(`${v.name} 재할당 레인 ${n}개 수신`, 'ok'); v.op.li = v.li; }
       }
     } else {
@@ -298,154 +367,257 @@ function step(dt) {
   }
 }
 
-// colours resolved from CSS tokens so the canvas follows light and dark themes
-const NAMES = ['bg','ink','soft','line','shallow','land','coast','contour','mag','bad','v1','v2','v3','v4','v5'];
-const probe = document.createElement('span'); probe.hidden = true; document.body.appendChild(probe);
+/* ---------- colours from tokens ---------- */
+const NAMES = ['bg','surface','surface2','line','ink','soft','faint','accent','warn','bad','sea0','sea1','sea2','land','coast','contour','grid','v1','v2','v3','v4','v5'];
+const probe = document.createElement('span'); probe.style.cssText = 'position:absolute;visibility:hidden'; document.body.appendChild(probe);
 let C = {};
-function readColors() {
-  probe.hidden = false; probe.style.position = 'absolute'; probe.style.visibility = 'hidden';
-  for (const n of NAMES) { probe.style.color = `var(--${n})`; C[n] = getComputedStyle(probe).color; }
-  probe.hidden = true;
-}
+function readColors() { for (const n of NAMES) { probe.style.color = `var(--${n})`; C[n] = getComputedStyle(probe).color; } }
 readColors();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
-const themeObs = new MutationObserver(readColors); themeObs.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+new MutationObserver(readColors).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 
 let rnd = 7; const R = () => (rnd = rnd * 16807 % 2147483647) / 2147483647;
-const CONTOURS = [[560, '20 m'], [860, '40 m'], [1160, '60 m']].map(([y0, lab]) => {
-  const pts = []; for (let x = -50; x <= WORLD.w + 50; x += 120) pts.push([x, y0 + Math.sin(x / 310 + y0) * 34 + (R() - .5) * 26]);
+const CONTOURS = [[520, '20 m'], [800, '40 m'], [1080, '60 m'], [1360, '80 m']].map(([y0, lab]) => {
+  const pts = []; for (let x = -900; x <= WORLD.w + 900; x += 110) pts.push([x, y0 + Math.sin(x / 290 + y0) * 36 + (R() - .5) * 24]);
   return {pts, lab, y0};
 });
 
-let W = 0, H = 0;
+/* ---------- drawing ---------- */
+let W = 0, H = 0, T = {sc: 1, ox: 0, oy: 0}, hits = [];
 function fit() { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; W = r.width; H = r.height; cv.width = Math.round(W * d); cv.height = Math.round(H * d); ctx.setTransform(d, 0, 0, d, 0, 0); }
-const ro = new ResizeObserver(fit); ro.observe(cv);
-
-function label(t, x, y, col, align = 'left', size = 13, weight = 400) {
-  ctx.font = `${weight} ${size}px "IBM Plex Sans KR", system-ui, sans-serif`; ctx.textAlign = align; ctx.textBaseline = 'middle';
-  ctx.lineWidth = 4; ctx.strokeStyle = C.bg; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y);
+new ResizeObserver(fit).observe(cv);
+const FONT = (s, w = 500, mono = false) => `${w} ${s}px ${mono ? '"IBM Plex Mono", ui-monospace, monospace' : '"IBM Plex Sans KR", system-ui, sans-serif'}`;
+function rr(x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
+function chip(text, x, y, fg, {sub = '', subCol = null, border = null, align = 'left'} = {}) {
+  ctx.font = FONT(12, 600); const w1 = ctx.measureText(text).width;
+  ctx.font = FONT(11, 500); const w2 = sub ? ctx.measureText(sub).width + 8 : 0;
+  const w = w1 + w2 + 14, h = 20, x0 = align === 'center' ? x - w / 2 : x;
+  rr(x0, y - h / 2, w, h, 4); ctx.globalAlpha = .92; ctx.fillStyle = C.surface; ctx.fill(); ctx.globalAlpha = 1;
+  ctx.lineWidth = 1; ctx.strokeStyle = border || C.line; ctx.stroke();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.font = FONT(12, 600); ctx.fillStyle = fg; ctx.fillText(text, x0 + 7, y + .5);
+  if (sub) { ctx.font = FONT(11, 500); ctx.fillStyle = subCol || C.soft; ctx.fillText(sub, x0 + 7 + w1 + 8, y + .5); }
 }
+function small(t, x, y, col, align = 'left', mono = true) { ctx.font = FONT(10.5, 500, mono); ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillStyle = col; ctx.fillText(t, x, y); }
 
 function draw() {
   if (!W) return;
-  const sc = Math.min(W / WORLD.w, H / WORLD.h), ox = (W - WORLD.w * sc) / 2, oy = (H - WORLD.h * sc) / 2;
-  const X = x => ox + x * sc, Y = y => oy + y * sc, small = W < 560;
-  ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = C.contour; ctx.lineWidth = 1;
+  const V = {x: 230, y: 40, w: 1940, h: 1330}, pad = 22, sc = Math.min((W - pad * 2) / V.w, (H - pad * 2) / V.h), ox = (W - V.w * sc) / 2 - V.x * sc, oy = (H - V.h * sc) / 2 - V.y * sc;
+  T = {sc, ox, oy};
+  const X = x => ox + x * sc, Y = y => oy + y * sc, narrow = W < 620;
+  ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.lineCap = 'butt';
+  // depth shading
+  const g = ctx.createLinearGradient(X(200), Y(0), X(1500), Y(1700));
+  g.addColorStop(0, C.sea0); g.addColorStop(.45, C.sea1); g.addColorStop(1, C.sea2);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // grid
+  ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
+  const x0w = -ox / sc, x1w = (W - ox) / sc, y0w = -oy / sc, y1w = (H - oy) / sc;
+  for (let x = Math.ceil(x0w / 250) * 250; x <= x1w; x += 250) { ctx.globalAlpha = x % 500 ? .45 : .9; ctx.beginPath(); ctx.moveTo(X(x) + .5, 0); ctx.lineTo(X(x) + .5, H); ctx.stroke(); }
+  for (let y = Math.ceil(y0w / 250) * 250; y <= y1w; y += 250) { ctx.globalAlpha = y % 500 ? .45 : .9; ctx.beginPath(); ctx.moveTo(0, Y(y) + .5); ctx.lineTo(W, Y(y) + .5); ctx.stroke(); }
+  ctx.globalAlpha = 1;
+  for (let x = Math.ceil(x0w / 500) * 500; x <= x1w; x += 500) if (x > 0) small((x / 1000).toFixed(1) + ' km', X(x) + 4, 12, C.faint);
+  for (let y = Math.ceil(y0w / 500) * 500; y <= y1w; y += 500) if (y > 0) small((y / 1000).toFixed(1) + ' km', 8, Y(y) - 8, C.faint);
+  // contours
+  ctx.strokeStyle = C.contour; ctx.lineWidth = 1.2;
   for (const c of CONTOURS) {
     ctx.beginPath(); c.pts.forEach(([x, y], k) => k ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))); ctx.stroke();
-    label(c.lab, X(2310), Y(c.y0 - 22), C.contour, 'center', 12);
+    if (!narrow) small(c.lab, X(2250), Y(c.y0) - 14, C.faint, 'center');
   }
+  // land
   ctx.beginPath(); LAND.forEach(([x, y], k) => k ? ctx.lineTo(X(x), Y(y)) : ctx.moveTo(X(x), Y(y))); ctx.closePath();
-  ctx.lineJoin = 'round'; ctx.lineWidth = 120 * sc; ctx.strokeStyle = C.shallow; ctx.stroke();
-  ctx.fillStyle = C.land; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = C.coast; ctx.stroke();
-  label('연안', X(260), Y(110), C.coast, 'center', 14, 600);
-  // acoustic range of the relay buoy
+  ctx.lineJoin = 'round'; ctx.globalAlpha = .5; ctx.lineWidth = 90 * sc; ctx.strokeStyle = C.sea0; ctx.stroke(); ctx.globalAlpha = 1;
+  ctx.fillStyle = C.land; ctx.fill(); ctx.lineWidth = 1.4; ctx.strokeStyle = C.coast; ctx.stroke();
+  small('연안', X(230), Y(110), C.soft, 'center', false);
+  // acoustic range
+  const rg = ctx.createRadialGradient(X(GW.x), Y(GW.y), 0, X(GW.x), Y(GW.y), S.R * sc);
+  rg.addColorStop(0, C.accent); rg.addColorStop(1, C.accent);
   ctx.beginPath(); ctx.arc(X(GW.x), Y(GW.y), S.R * sc, 0, Math.PI * 2);
-  ctx.globalAlpha = .07; ctx.fillStyle = C.mag; ctx.fill(); ctx.globalAlpha = .75;
-  ctx.setLineDash([6, 5]); ctx.strokeStyle = C.mag; ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
-  if (GW.y + S.R < WORLD.h - 30) label(`음향통신 범위 ${S.R} m`, X(GW.x), Y(GW.y + S.R) - 10, C.mag, 'center', 12);
-  // coverage cells
+  ctx.globalAlpha = .07; ctx.fillStyle = rg; ctx.fill();
+  ctx.globalAlpha = .8; ctx.setLineDash([3, 5]); ctx.lineWidth = 1.4; ctx.strokeStyle = C.accent; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+  const lx = Math.min(X(GW.x + S.R * .87), W - 70), ly = Math.min(Y(GW.y + S.R * .5), H - 30);
+  chip('음향통신 ' + S.R + ' m', lx, ly, C.accent, {align: 'center', border: C.accent});
+  // coverage
   const cols = [C.v1, C.v2, C.v3, C.v4, C.v5];
-  ctx.globalAlpha = .3;
+  ctx.globalAlpha = .26;
   for (let k = 0; k < S.cov.length; k++) {
     const o = S.cov[k]; if (o < 0) continue;
     const gx = k % GX, gy = (k - gx) / GX; ctx.fillStyle = cols[o];
     ctx.fillRect(X(ZONE.x + gx * CELL), Y(ZONE.y + gy * CELL), CELL * sc + .6, CELL * sc + .6);
   }
   ctx.globalAlpha = 1;
-  // survey zone and strip boundaries
-  ctx.strokeStyle = C.mag; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.globalAlpha = .45;
-  for (let i = 1; i < N; i++) { const x = ZONE.x + i * ZONE.w / N; ctx.beginPath(); ctx.moveTo(X(x), Y(ZONE.y)); ctx.lineTo(X(x), Y(ZONE.y + ZONE.h)); ctx.stroke(); }
-  ctx.globalAlpha = 1; ctx.setLineDash([9, 4]); ctx.lineWidth = 1.6; ctx.strokeRect(X(ZONE.x), Y(ZONE.y), ZONE.w * sc, ZONE.h * sc); ctx.setLineDash([]);
-  label('조사 구역 1.8 × 1.0 km', X(ZONE.x), Y(ZONE.y) - 11, C.mag, 'left', 13, 600);
-  if (!small) for (let i = 0; i < N; i++) label('구역 ' + (i + 1), X(ZONE.x + (i + .5) * ZONE.w / N), Y(ZONE.y + ZONE.h) + 13, C.soft, 'center', 12);
-  // remaining plan as known to the operator
+  // zone frame with corner ticks
+  const zx = X(ZONE.x), zy = Y(ZONE.y), zw = ZONE.w * sc, zh = ZONE.h * sc, tk = 14;
+  ctx.strokeStyle = C.ink; ctx.globalAlpha = .28; ctx.lineWidth = 1; ctx.strokeRect(zx + .5, zy + .5, zw, zh);
+  for (let i = 1; i < N; i++) { const x = X(ZONE.x + i * ZONE.w / N) + .5; ctx.setLineDash([2, 5]); ctx.beginPath(); ctx.moveTo(x, zy); ctx.lineTo(x, zy + zh); ctx.stroke(); }
+  ctx.setLineDash([]); ctx.globalAlpha = 1; ctx.strokeStyle = C.ink; ctx.lineWidth = 2;
+  for (const [cx, cy, dx, dy] of [[zx, zy, 1, 1], [zx + zw, zy, -1, 1], [zx, zy + zh, 1, -1], [zx + zw, zy + zh, -1, -1]]) {
+    ctx.beginPath(); ctx.moveTo(cx + dx * tk, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + dy * tk); ctx.stroke();
+  }
+  chip('조사 구역 A', zx, zy + zh + 18, C.ink, {sub: '1.8 × 1.0 km'});
+  if (!narrow) for (let i = 0; i < N; i++) small('S' + (i + 1), X(ZONE.x + (i + .5) * ZONE.w / N), zy + zh - 12, C.faint, 'center');
+  // planned routes
   for (const v of S.v) {
     if (v.lost) continue;
-    const e = est(v); ctx.beginPath(); ctx.moveTo(X(e.x), Y(e.y));
+    const e = est(v), isSel = v.id === sel;
+    ctx.beginPath(); ctx.moveTo(X(e.x), Y(e.y));
     for (let i = e.i; i < v.legs.length; i++) ctx.lineTo(X(v.legs[i].bx), Y(v.legs[i].by));
-    ctx.setLineDash([4, 4]); ctx.globalAlpha = .55; ctx.strokeStyle = cols[v.id]; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    ctx.strokeStyle = cols[v.id];
+    if (isSel) { ctx.globalAlpha = .75; ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); }
+    else { ctx.globalAlpha = .3; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); }
+    ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
   }
-  // relay buoy
-  ctx.beginPath(); ctx.arc(X(GW.x), Y(GW.y), 7, 0, Math.PI * 2); ctx.fillStyle = C.mag; ctx.fill();
-  ctx.beginPath(); ctx.arc(X(GW.x), Y(GW.y), 3, 0, Math.PI * 2); ctx.fillStyle = C.bg; ctx.fill();
-  label('중계 부이', X(GW.x) + 12, Y(GW.y) - 12, C.ink, 'left', 13, 600);
-  // vehicles
+  // trails of reported fixes
   for (const v of S.v) {
-    const col = cols[v.id], e = est(v), age = S.t - v.op.t, px = X(e.x), py = Y(e.y);
-    if (showTruth && Math.hypot(v.x - e.x, v.y - e.y) > 8) {
-      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(X(v.x), Y(v.y)); ctx.strokeStyle = C.soft; ctx.setLineDash([2, 3]); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+    const n = v.trail.length;
+    v.trail.forEach((p, k) => { ctx.globalAlpha = .12 + .5 * k / n; ctx.fillStyle = cols[v.id]; ctx.fillRect(X(p.x) - 1.2, Y(p.y) - 1.2, 2.4, 2.4); });
+  }
+  ctx.globalAlpha = 1;
+  // buoy
+  const bx = X(GW.x), by = Y(GW.y);
+  if (!reduced) { const ph = (nowReal / 1800) % 1; ctx.beginPath(); ctx.arc(bx, by, 8 + ph * 34, 0, Math.PI * 2); ctx.globalAlpha = .6 * (1 - ph); ctx.strokeStyle = C.accent; ctx.lineWidth = 1.5; ctx.stroke(); ctx.globalAlpha = 1; }
+  ctx.beginPath(); ctx.moveTo(bx, by - 9); ctx.lineTo(bx + 9, by); ctx.lineTo(bx, by + 9); ctx.lineTo(bx - 9, by); ctx.closePath();
+  ctx.fillStyle = C.surface; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = C.accent; ctx.stroke();
+  ctx.beginPath(); ctx.arc(bx, by, 2.6, 0, Math.PI * 2); ctx.fillStyle = C.accent; ctx.fill();
+  chip('중계 부이 GW-1', bx + 16, by - 2, C.ink);
+  // vehicles
+  hits = [];
+  const order = S.v.slice().sort((a, b) => (a.id === sel) - (b.id === sel));
+  for (const v of order) {
+    const col = cols[v.id], e = est(v), age = S.t - v.op.t, px = X(e.x), py = Y(e.y), isSel = v.id === sel, stale = age > REPORT + 1;
+    hits.push({i: v.id, x: px, y: py});
+    if (showTruth && Math.hypot(v.x - e.x, v.y - e.y) > 6) {
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(X(v.x), Y(v.y)); ctx.strokeStyle = C.ink; ctx.globalAlpha = .5; ctx.setLineDash([2, 3]); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
     }
+    if (!v.lost && stale) {
+      const r = Math.max(uncert(v) * sc, 14);
+      ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.globalAlpha = .08; ctx.fillStyle = C.warn; ctx.fill();
+      ctx.globalAlpha = .85; ctx.setLineDash([3, 3]); ctx.strokeStyle = C.warn; ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    if (!v.lost && !stale && v.op.state === 'survey') { // side-scan swath
+      ctx.save(); ctx.translate(px, py); ctx.rotate(e.h); ctx.globalAlpha = .35; ctx.fillStyle = col;
+      ctx.fillRect(-2, -SW / 2 * sc, 4, SW * sc); ctx.restore(); ctx.globalAlpha = 1;
+    }
+    if (!reduced && nowReal - v.pingAt < 1400) { const ph = (nowReal - v.pingAt) / 1400; ctx.beginPath(); ctx.arc(px, py, 12 + ph * 40, 0, Math.PI * 2); ctx.globalAlpha = 1 - ph; ctx.strokeStyle = C.accent; ctx.lineWidth = 2; ctx.stroke(); ctx.globalAlpha = 1; }
+    // body
+    ctx.beginPath(); ctx.arc(px, py, 11, 0, Math.PI * 2); ctx.fillStyle = C.surface; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = v.lost ? C.bad : col; if (stale && !v.lost) ctx.setLineDash([3, 2.5]); ctx.stroke(); ctx.setLineDash([]);
     if (v.lost) {
-      ctx.strokeStyle = C.bad; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(px - 7, py - 7); ctx.lineTo(px + 7, py + 7); ctx.moveTo(px + 7, py - 7); ctx.lineTo(px - 7, py + 7); ctx.stroke();
-      label(v.name + ' 손실 (마지막 보고)', px + 11, py, C.bad, 'left', 12, 600);
+      ctx.strokeStyle = C.bad; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(px - 4.5, py - 4.5); ctx.lineTo(px + 4.5, py + 4.5); ctx.moveTo(px + 4.5, py - 4.5); ctx.lineTo(px - 4.5, py + 4.5); ctx.stroke();
     } else {
-      if (age > REPORT + 1) {
-        ctx.beginPath(); ctx.arc(px, py, Math.max(uncert(v) * sc, 9), 0, Math.PI * 2);
-        ctx.setLineDash([3, 3]); ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
-      }
       ctx.save(); ctx.translate(px, py); ctx.rotate(e.h);
-      ctx.beginPath(); ctx.ellipse(0, 0, 10, 3.8, 0, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
-      ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(-13, -4.5); ctx.lineTo(-13, 4.5); ctx.closePath(); ctx.fill();
-      ctx.restore();
-      label(v.name, px + 10, py - 11, col, 'left', 13, 700);
+      ctx.beginPath(); ctx.moveTo(6.5, 0); ctx.lineTo(-4.5, -5); ctx.lineTo(-2, 0); ctx.lineTo(-4.5, 5); ctx.closePath(); ctx.fillStyle = col; ctx.fill(); ctx.restore();
     }
+    if (isSel) { // selection brackets
+      const s = 18, b = 6; ctx.strokeStyle = C.ink; ctx.lineWidth = 1.6;
+      for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { ctx.beginPath(); ctx.moveTo(px + dx * s, py + dy * (s - b)); ctx.lineTo(px + dx * s, py + dy * s); ctx.lineTo(px + dx * (s - b), py + dy * s); ctx.stroke(); }
+    }
+    const sub = v.lost ? '손실' : stale ? `두절 ${Math.round(age)}s` : '';
+    chip(v.name, px + 18, py - 16, isSel ? C.ink : col, {sub, subCol: v.lost ? C.bad : C.warn, border: isSel ? C.ink : null});
     if (showTruth) {
-      ctx.beginPath(); ctx.arc(X(v.x), Y(v.y), 4, 0, Math.PI * 2); ctx.fillStyle = v.fault ? C.bad : C.ink; ctx.fill();
-      if (v.fault) label('실제: 고장', X(v.x) + 8, Y(v.y) + 12, C.bad, 'left', 12, 600);
+      const tx = X(v.x), ty = Y(v.y);
+      ctx.beginPath(); ctx.moveTo(tx, ty - 5); ctx.lineTo(tx + 5, ty); ctx.lineTo(tx, ty + 5); ctx.lineTo(tx - 5, ty); ctx.closePath();
+      ctx.fillStyle = v.fault ? C.bad : C.ink; ctx.fill();
+      if (v.fault) small('실제: 고장', tx + 9, ty + 10, C.bad, 'left', false);
     }
   }
-  // scale bar and north mark
-  const sx = X(90), sy = Y(1440), sl = 500 * sc;
+  // scale and north
+  const sl = 500 * sc, sx = W - 24 - sl, sy = H - 30;
   ctx.strokeStyle = C.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(sx, sy - 5); ctx.lineTo(sx, sy); ctx.lineTo(sx + sl, sy); ctx.lineTo(sx + sl, sy - 5); ctx.stroke();
-  label('500 m', sx + sl / 2, sy - 11, C.ink, 'center', 12);
-  const nx = X(2330), ny = Y(70);
-  ctx.beginPath(); ctx.moveTo(nx, ny - 14); ctx.lineTo(nx + 6, ny + 4); ctx.lineTo(nx, ny); ctx.lineTo(nx - 6, ny + 4); ctx.closePath(); ctx.fillStyle = C.ink; ctx.fill();
-  label('N', nx, ny + 16, C.ink, 'center', 12, 700);
+  small('500 m', sx + sl / 2, sy - 10, C.ink, 'center');
+  const nx = W - 26, ny = 30;
+  ctx.beginPath(); ctx.moveTo(nx, ny - 12); ctx.lineTo(nx + 6, ny + 5); ctx.lineTo(nx, ny + 1); ctx.lineTo(nx - 6, ny + 5); ctx.closePath(); ctx.fillStyle = C.ink; ctx.fill();
+  small('N', nx, ny + 15, C.ink, 'center');
 }
 
+/* ---------- panels ---------- */
 const STATE_TXT = {survey: '조사 중', transit: '이동 중', return: '복귀 중', done: '부이 대기'};
+function status(v) {
+  const age = S.t - v.op.t;
+  if (v.lost) return ['손실 판정', 'bad'];
+  if (age <= REPORT + 1) return [STATE_TXT[v.op.state], 'ok'];
+  return ['두절 · 자율 ' + (v.op.state === 'survey' ? '조사' : '이동'), 'warn'];
+}
+const ageTxt = a => a < 1.5 ? '방금' : a < 90 ? Math.round(a) + '초 전' : Math.floor(a / 60) + '분 ' + Math.round(a % 60) + '초 전';
+const fleetEl = $('#fleet');
+function buildFleet() {
+  fleetEl.innerHTML = S.v.map(v => `<button class="unit" data-i="${v.id}" style="--c:var(--v${v.id + 1})" aria-pressed="false">
+    <span class="u-id"><i class="u-dot"></i>${v.name}</span><span class="u-st" data-f="st"></span>
+    <span class="u-bat"><b data-f="bar"></b></span>
+    <span class="u-meta"><span data-f="age"></span><span class="mono" data-f="err"></span></span></button>`).join('');
+}
+fleetEl.addEventListener('click', e => { const b = e.target.closest('.unit'); if (b) { sel = +b.dataset.i; ui(); } });
+
 function ui() {
-  $('#fCov').textContent = (100 * S.covN / (GX * GY)).toFixed(1) + '%';
+  const cov = 100 * S.covN / (GX * GY);
+  $('#fCov').textContent = cov.toFixed(1) + '%';
+  $('#fCovBar').style.width = cov + '%';
   $('#fTime').textContent = fmt(S.t);
-  $('#fLink').textContent = S.v.filter(v => !v.lost && S.t - v.op.t <= REPORT + 1).length + ' / ' + N;
-  $('#fLost').textContent = S.lost;
+  const live = S.v.filter(v => !v.lost && S.t - v.op.t <= REPORT + 1).length;
+  $('#fLink').textContent = live + '/' + N;
+  $('#fLost').textContent = S.lost; $('#fLost').style.color = S.lost ? 'var(--bad)' : '';
   $('#play').textContent = S.done ? '다시 실행' : playing ? '일시정지' : '재생';
-  $('#rows').innerHTML = S.v.map(v => {
-    const age = S.t - v.op.t; let txt, cls;
-    if (v.lost) { txt = '손실 판정'; cls = 'bad'; }
-    else if (age <= REPORT + 1) { txt = STATE_TXT[v.op.state]; cls = 'ok'; }
-    else { txt = '두절 · 자율 ' + (v.op.state === 'survey' ? '조사' : '이동'); cls = 'warn'; }
-    if (v.pending.length) txt += ` · 전달 대기 ${v.pending.length}`;
-    if (showTruth && v.fault && !v.lost) txt += ' (실제: 고장)';
-    const rep = age < 1.5 ? '방금' : Math.round(age) + '초 전';
-    return `<tr><td data-l="기체"><span class="dot" style="background:var(--v${v.id + 1})"></span>${v.name}</td>` +
-      `<td data-l="상태" class="${cls}">${txt}</td><td data-l="진행">${Math.round(100 * v.op.prog)}%</td>` +
-      `<td data-l="배터리">${v.op.bat.toFixed(0)}%</td><td data-l="마지막 보고">${rep}</td><td data-l="오차">±${Math.round(v.lost ? v.op.nav : uncert(v))} m</td></tr>`;
-  }).join('');
+  $('#fleetCount').textContent = (N - S.lost) + '/' + N + '대 운용';
+  fleetEl.querySelectorAll('.unit').forEach(b => {
+    const v = S.v[+b.dataset.i], [txt, s] = status(v), q = f => b.querySelector(`[data-f=${f}]`);
+    b.setAttribute('aria-pressed', v.id === sel);
+    q('st').textContent = txt + (v.pending.length ? ' +' + v.pending.length : ''); q('st').dataset.s = s;
+    q('bar').style.width = v.op.bat + '%';
+    q('age').textContent = '보고 ' + ageTxt(S.t - v.op.t);
+    q('err').textContent = '±' + Math.round(v.lost ? v.op.nav : uncert(v)) + ' m';
+  });
+  const v = S.v[sel], [txt, s] = status(v), e = est(v);
+  $('#dName').style.setProperty('--c', `var(--v${sel + 1})`);
+  $('#dName span').textContent = v.name;
+  $('#dBadge').textContent = txt + (showTruth && v.fault && !v.lost ? ' (실제: 고장)' : ''); $('#dBadge').dataset.s = s;
+  $('#dPos').textContent = `E ${(e.x / 1000).toFixed(2)} · S ${(e.y / 1000).toFixed(2)} km`;
+  $('#dBat').textContent = v.op.bat.toFixed(1) + '%';
+  $('#dProg').textContent = Math.round(100 * v.op.prog) + '%';
+  $('#dAge').textContent = ageTxt(S.t - v.op.t);
+  $('#dErr').textContent = '±' + Math.round(v.lost ? v.op.nav : uncert(v)) + ' m';
+  $('#dErr').dataset.s = !v.lost && S.t - v.op.t > REPORT + 1 ? 'warn' : '';
+  $('#dLanes').textContent = v.lost ? '재할당됨' : lanesLeft(v) + '개';
+  $('#dPend').textContent = v.pending.length ? v.pending.length + '개' : '없음';
+  const k = $('#kill'); k.disabled = v.fault || v.lost || S.done;
+  k.textContent = v.lost ? '손실 처리된 기체' : v.fault ? '고장 주입됨 · 감지 대기' : `${v.name}에 고장 주입`;
   if (logDirty) {
     const ol = $('#log'); ol.textContent = '';
-    for (const e of S.log) { const li = document.createElement('li'), tm = document.createElement('time'), sp = document.createElement('span'); tm.textContent = fmt(e.t); sp.textContent = e.msg; if (e.cls) sp.className = e.cls; li.append(tm, sp); ol.append(li); }
+    for (const it of S.log) { const li = document.createElement('li'), tm = document.createElement('time'), sp = document.createElement('span'); tm.className = 'mono'; tm.textContent = fmt(it.t); sp.textContent = it.msg; if (it.cls) li.className = it.cls; li.append(tm, sp); ol.append(li); }
+    $('#feedCount').textContent = S.log.length + '건';
     logDirty = false;
   }
+  if (toastUntil && nowReal > toastUntil) { $('#toast').classList.remove('on'); toastUntil = 0; }
 }
 
-$('#play').addEventListener('click', () => { if (S.done) { reset(); playing = true; } else playing = !playing; ui(); });
-$('#speed').addEventListener('change', e => { speed = +e.target.value; });
-$('#reset').addEventListener('click', () => { reset(); ui(); });
+/* ---------- controls ---------- */
+$('#play').addEventListener('click', () => { if (S.done) { reset(); buildFleet(); playing = true; } else playing = !playing; ui(); });
+document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
+  speed = +b.dataset.x; document.querySelectorAll('.seg button').forEach(o => o.setAttribute('aria-pressed', o === b));
+}));
+$('#reset').addEventListener('click', () => { reset(); buildFleet(); ui(); });
 $('#range').addEventListener('input', e => { S.R = +e.target.value; $('#rangeOut').textContent = S.R + ' m'; });
 $('#truth').addEventListener('change', e => { showTruth = e.target.checked; ui(); });
 $('#kill').addEventListener('click', () => {
-  const v = S.v[+$('#pick').value]; if (v.fault || v.lost || S.done) return;
+  const v = S.v[sel]; if (v.fault || v.lost || S.done) return;
   v.fault = true; addLog(`[시뮬레이터] ${v.name} 추진기 고장 주입: 운용자 화면에는 아직 보이지 않음`, 'sim'); ui();
 });
+cv.addEventListener('click', e => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, bd = 28; for (const h of hits) { const d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h; } }
+  if (best) { sel = best.i; ui(); }
+});
+addEventListener('keydown', e => {
+  if (e.target.closest('input,button')) return;
+  if (e.key === ' ') { e.preventDefault(); $('#play').click(); }
+  if (e.key >= '1' && e.key <= '5') { sel = +e.key - 1; ui(); }
+});
 
-reset();
+reset(); buildFleet();
 for (let i = 0; i < 330; i++) step(1);   // open mid-mission so the first view already shows work in progress
-fit(); ui();
+sel = 1; fit(); ui();
 let last = performance.now(), lastUI = 0;
 function frame(ts) {
+  nowReal = ts;
   const dt = Math.min(.1, (ts - last) / 1000); last = ts;
   if (playing && !S.done) { let simDt = dt * speed; while (simDt > 1e-9) { const d = Math.min(1, simDt); step(d); simDt -= d; } }
   draw();
