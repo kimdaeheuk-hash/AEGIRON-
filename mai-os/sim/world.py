@@ -128,10 +128,12 @@ class SimWorld:
         ]
 
     def deliver(self, cmd: Command) -> str:
-        """Try to deliver a command now. Returns SENT, UNREACHABLE or FAILED."""
+        """Try to deliver a command now. Returns SENT, UNREACHABLE, FAILED or EXPIRED."""
         v = self.vehicles.get(cmd.target)
         if v is None:
             return "FAILED"
+        if self.t > cmd.expires_t:
+            return "EXPIRED"  # a vehicle never acts on a command that arrives too late
         if v.failed or not self.in_range(v):
             return "UNREACHABLE"
         if self.rng.random() < self.comms.packet_loss:

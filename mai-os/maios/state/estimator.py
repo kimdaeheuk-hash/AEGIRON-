@@ -48,12 +48,19 @@ class DeadReckoning:
     queued: list[str] = field(default_factory=list)
     done: set[str] = field(default_factory=set)
     based_on: list[Observation] = field(default_factory=list)
+    applied_t: dict[str, float] = field(default_factory=dict)
 
     def update(self, o: Observation) -> None:
+        """Apply an observation unless a newer one of the same kind is already applied.
+
+        Acoustic latency varies with range, so reports can arrive out of order; an old
+        speed or task state must never overwrite a newer one.
+        """
+        if o.t_observed < self.applied_t.get(o.kind, float("-inf")):
+            return
+        self.applied_t[o.kind] = o.t_observed
         v = o.value
         if o.kind == "position":
-            if self.fix is not None and o.t_observed < self.fix_t:
-                return  # late packet: never move the fix backwards in time
             self.fix = (float(v["e"]), float(v["n"]), float(v.get("u", 0.0)))
             self.fix_t = o.t_observed
             self.fix_sigma_m = max(o.sigma.get("e", 0.0), o.sigma.get("n", 0.0))

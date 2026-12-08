@@ -78,7 +78,7 @@ class StateEngine:
         )
 
     def tick(self, t: float) -> list[EngineEvent]:
-        dt = 0.0 if self._last_tick is None else max(0.0, t - self._last_tick)
+        prev_tick = t if self._last_tick is None else self._last_tick
         self._last_tick = t
         out: list[EngineEvent] = []
 
@@ -100,8 +100,10 @@ class StateEngine:
             stale_s, lost_s = p.thresholds(tr.asset.kind)
             (e, n, _), _ = tr.dr.predict(t, self.lanes)
             in_cov = self.coverage.covers(tr.asset.kind, e, n)
-            # continuous time the estimate has sat inside coverage without a report
-            tr.in_cov_silent_s = tr.in_cov_silent_s + dt if in_cov else 0.0
+            # continuous time the estimate has sat inside coverage without a report;
+            # never count time from before the last contact
+            silent_dt = max(0.0, t - max(prev_tick, tr.last_contact_t))
+            tr.in_cov_silent_s = tr.in_cov_silent_s + silent_dt if in_cov else 0.0
 
             if age <= stale_s:
                 tr.lost = False

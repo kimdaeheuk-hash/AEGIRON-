@@ -53,9 +53,13 @@ class SimVehicle:
     def accept(self, cmd: Command, t: float) -> None:
         p = cmd.params
         if cmd.type == "ASSIGN_TASK":
+            was_empty = not self.queue
             self.queue.append(SimTask(str(p["task_id"]), [tuple(x) for x in p["lane"]]))  # type: ignore[misc]
-            if self.mode in ("IDLE", "HOME"):
-                self.mode, self.wp_index = "TRANSIT", 0
+            # only an idle vehicle starts moving; HOME and HOLD orders stand
+            if self.mode == "IDLE":
+                self.mode = "TRANSIT"
+                if was_empty:
+                    self.wp_index = 0
         elif cmd.type == "CANCEL_TASK":
             tid = str(p["task_id"])
             if self.queue and self.queue[0].task_id == tid:

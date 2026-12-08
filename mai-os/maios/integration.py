@@ -13,7 +13,7 @@ from maios.schema.models import Command, Observation
 class DeliveryResult(BaseModel):
     model_config = ConfigDict(frozen=True)
     command_id: str
-    status: Literal["SENT", "UNREACHABLE", "FAILED"]
+    status: Literal["SENT", "UNREACHABLE", "FAILED", "EXPIRED"]
     t: float
     detail: str = ""
 

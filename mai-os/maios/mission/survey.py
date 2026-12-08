@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from maios.schema.models import Task, Vec2
 
 
@@ -16,7 +18,8 @@ def lawnmower_lanes(
     """North–south lanes from west to east, alternating direction, half-spacing inset."""
     if spacing_m <= 0 or e_max <= e_min or n_max <= n_min:
         raise ValueError("invalid survey area or spacing")
-    count = max(1, round((e_max - e_min) / spacing_m))
+    # ceil: the real spacing is never wider than requested (no coverage gaps)
+    count = max(1, math.ceil((e_max - e_min) / spacing_m - 1e-9))
     step = (e_max - e_min) / count
     tasks: list[Task] = []
     for i in range(count):
@@ -36,6 +39,10 @@ def lawnmower_lanes(
 
 def split_contiguous(tasks: list[Task], assignees: list[str]) -> dict[str, list[Task]]:
     """Give each assignee a contiguous block of lanes (fewest transits between lanes)."""
+    if not tasks:
+        return {a: [] for a in assignees}
+    if not assignees:
+        raise ValueError("no assignees for survey lanes")
     out: dict[str, list[Task]] = {a: [] for a in assignees}
     n = len(assignees)
     for i, t in enumerate(tasks):

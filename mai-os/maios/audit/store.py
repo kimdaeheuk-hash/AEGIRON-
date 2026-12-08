@@ -8,19 +8,33 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from typing import Any, Protocol
 
 from maios.schema.models import Event
 
 
 class EventOrderError(ValueError):
-    """Raised when an event would make time run backwards."""
+    """Raised when an event would make time run backwards or is not finite."""
+
+
+class EventPayloadError(ValueError):
+    """Raised when a payload is not strict JSON (NaN, Infinity, unknown objects)."""
 
 
 def _freeze(payload: dict[str, Any]) -> dict[str, Any]:
     # JSON round trip: detaches the stored copy from the caller and proves it serialises.
-    out: dict[str, Any] = json.loads(json.dumps(payload, default=str))
+    # Strict: NaN/Infinity and non-JSON objects are rejected the same way by every store.
+    try:
+        out: dict[str, Any] = json.loads(json.dumps(payload, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise EventPayloadError(str(exc)) from exc
     return out
+
+
+def _check_time(t: float) -> None:
+    if not math.isfinite(t):
+        raise EventOrderError(f"event time must be finite, got {t!r}")
 
 
 class EventStore(Protocol):
@@ -37,12 +51,12 @@ class MemoryEventStore:
         self._lock = asyncio.Lock()
 
     async def append(self, type: str, actor: str, payload: dict[str, Any], t: float) -> Event:
+        _check_time(t)
+        body = _freeze(payload)
         async with self._lock:
             if self._events and t < self._events[-1].t:
                 raise EventOrderError(f"t={t} is earlier than last event t={self._events[-1].t}")
-            ev = Event(
-                seq=len(self._events) + 1, t=t, type=type, actor=actor, payload=_freeze(payload)
-            )
+            ev = Event(seq=len(self._events) + 1, t=t, type=type, actor=actor, payload=body)
             self._events.append(ev)
             return ev.model_copy(deep=True)
 
@@ -108,6 +122,7 @@ class PostgresEventStore:
         await self._pool.close()
 
     async def append(self, type: str, actor: str, payload: dict[str, Any], t: float) -> Event:
+        _check_time(t)
         body = _freeze(payload)
         async with self._pool.acquire() as con, con.transaction():
             await con.execute("SELECT pg_advisory_xact_lock($1)", _APPEND_LOCK)
