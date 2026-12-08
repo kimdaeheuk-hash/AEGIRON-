@@ -1,0 +1,37 @@
+name: mai-os
+
+on:
+  push:
+    paths: ["mai-os/**", ".github/workflows/mai-os.yml"]
+  pull_request:
+    paths: ["mai-os/**", ".github/workflows/mai-os.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mai-os
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: maios
+          POSTGRES_PASSWORD: maios
+          POSTGRES_DB: maios_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U maios" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      MAIOS_TEST_DATABASE_URL: postgresql://maios:maios@localhost:5432/maios_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest -q

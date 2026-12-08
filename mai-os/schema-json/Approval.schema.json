@@ -1,0 +1,56 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "approval_id": {
+      "format": "uuid",
+      "title": "Approval Id",
+      "type": "string"
+    },
+    "proposal_id": {
+      "format": "uuid",
+      "title": "Proposal Id",
+      "type": "string"
+    },
+    "user": {
+      "title": "User",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "viewer",
+        "operator",
+        "supervisor"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "decision": {
+      "enum": [
+        "APPROVE",
+        "REJECT"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "seen_state_ref": {
+      "title": "Seen State Ref",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "approval_id",
+    "proposal_id",
+    "user",
+    "role",
+    "decision",
+    "seen_state_ref"
+  ],
+  "title": "Approval",
+  "type": "object"
+}

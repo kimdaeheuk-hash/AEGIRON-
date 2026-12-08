@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "Freshness": {
+      "enum": [
+        "LIVE",
+        "STALE",
+        "OUT_OF_RANGE",
+        "LOST_SUSPECT"
+      ],
+      "title": "Freshness",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "t": {
+      "title": "T",
+      "type": "number"
+    },
+    "position_enu_m": {
+      "maxItems": 3,
+      "minItems": 3,
+      "prefixItems": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "title": "Position Enu M",
+      "type": "array"
+    },
+    "radius95_m": {
+      "title": "Radius95 M",
+      "type": "number"
+    },
+    "freshness": {
+      "$ref": "#/$defs/Freshness"
+    },
+    "last_contact_t": {
+      "title": "Last Contact T",
+      "type": "number"
+    },
+    "based_on_obs": {
+      "items": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "title": "Based On Obs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "asset_id",
+    "t",
+    "position_enu_m",
+    "radius95_m",
+    "freshness",
+    "last_contact_t"
+  ],
+  "title": "StateEstimate",
+  "type": "object"
+}
