@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -186,3 +187,42 @@ def test_user_spec_parsing() -> None:
     assert users["t2"].role == "supervisor"
     with pytest.raises(ValueError):
         load_users("a:admin:t1")
+
+
+def test_event_list_in_snapshot_survives_a_flood_of_observations(client: TestClient) -> None:
+    """Regression: only the last 400 events used to be considered, so once a stretch of
+    observations filled that window the console's event log was empty."""
+    pid = open_proposal_id(client)
+    client.post(f"/api/proposals/{pid}/decision", json={"decision": "APPROVE"}, headers=OP)
+    advance(client, 900)
+    events = client.get("/api/state", headers=VIEW).json()["events"]
+    assert events
+    assert len(events) <= 120
+    assert all(e["type"] not in ("OBSERVATION_RECEIVED", "ESTIMATE_UPDATED") for e in events)
+    assert [e["seq"] for e in events] == sorted(e["seq"] for e in events)
+
+
+async def test_default_runtime_stores_the_run_in_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncpg
+
+    from maios.api.app import default_runtime
+
+    dsn = os.environ.get("MAIOS_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("MAIOS_TEST_DATABASE_URL not set")
+    monkeypatch.setenv("MAIOS_DATABASE_URL", dsn)
+    monkeypatch.setenv("MAIOS_SCENARIO", str(SCENARIO))
+    rt = await default_runtime()
+    schema = await rt.store._pool.fetchval("select current_schema()")  # type: ignore[attr-defined]
+    try:
+        assert schema.startswith("run_")
+        await rt.flush_initial()
+        await rt.advance(30)
+        stored = await rt.store.read(1, 10**6)
+        assert stored[0].type == "ASSET_REGISTERED"
+        assert [e.seq for e in stored] == list(range(1, rt.core.last_seq + 1))
+    finally:
+        await rt.store.close()  # type: ignore[attr-defined]
+        con = await asyncpg.connect(dsn)
+        await con.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await con.close()

@@ -122,6 +122,26 @@ class SimRuntime:
                 await self._task
             self._task = None
 
+    def _recent_events(self, limit: int = 120) -> list[dict[str, Any]]:
+        """The latest operator-relevant events (observations and estimates are far too frequent)."""
+        out: list[dict[str, Any]] = []
+        for e in reversed(self.core.events):
+            if e.type in ("OBSERVATION_RECEIVED", "ESTIMATE_UPDATED"):
+                continue
+            out.append(
+                {
+                    "seq": e.seq,
+                    "t": e.t,
+                    "type": e.type,
+                    "actor": e.actor,
+                    "asset_id": e.payload.get("asset_id") or e.payload.get("target"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        out.reverse()
+        return out
+
     # --- views ----------------------------------------------------------------------
     def snapshot(self, truth: bool = False) -> dict[str, Any]:
         core, t = self.core, self.core.t
@@ -189,17 +209,7 @@ class SimRuntime:
                 }
                 for p in core.gate.proposals.values()
             ],
-            "events": [
-                {
-                    "seq": e.seq,
-                    "t": e.t,
-                    "type": e.type,
-                    "actor": e.actor,
-                    "asset_id": e.payload.get("asset_id") or e.payload.get("target"),
-                }
-                for e in core.events[-400:]
-                if e.type not in ("OBSERVATION_RECEIVED", "ESTIMATE_UPDATED")
-            ][-40:],
+            "events": self._recent_events(),
         }
         if truth:
             snap["sim_truth"] = {

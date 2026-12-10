@@ -11,7 +11,7 @@
 | M2 시뮬레이터 + SimAdapter | ✅ |
 | M3 상태 엔진 | ✅ |
 | M4 임무, 선단, 승인 | ✅ |
-| M5 API와 콘솔 | ⏳ 다음 |
+| M5 API와 콘솔 | ✅ |
 | M6 MAVLink 어댑터 | — |
 
 ## 실행
@@ -19,9 +19,45 @@
 ```bash
 pip install -e ".[dev]"
 pytest -q                      # PostgreSQL 테스트는 MAIOS_TEST_DATABASE_URL이 있을 때 실행
-docker compose up              # API: http://localhost:8000/health
 python scripts/export_schema.py  # schema-json/ 갱신
 ```
+
+### 콘솔 띄우기 (M5)
+
+```bash
+cd console && npm ci && npx vite build && cd ..   # 콘솔을 console/dist 로 빌드
+uvicorn maios.api.app:app --port 8000              # http://localhost:8000
+node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테스트 (새로 띄운 서버 기준)
+```
+
+개발 중에는 `npm run dev` (포트 5173)가 `/api`, `/ws`를 8000으로 넘긴다.
+시뮬레이션은 **일시정지 상태로 시작**한다. 화면 아래 "재개"를 누르거나 `MAIOS_AUTOPLAY=1`로 바로 시작한다.
+
+| 환경변수 | 뜻 |
+|---|---|
+| `MAIOS_SCENARIO` | 시나리오 파일 (기본 `scenarios/auv2_failure.yaml`) |
+| `MAIOS_DATABASE_URL` | 있으면 이벤트를 PostgreSQL에 기록한다. 서버를 띄울 때마다 새 스키마(`run_날짜_시각`)를 쓴다 |
+| `MAIOS_USERS` | `이름:권한:토큰` 목록. 기본값은 **로컬 시연용** 계정(열람·운용자·감독자) — 배포 시 반드시 바꾼다 |
+| `MAIOS_CONSOLE_DIST` | 콘솔 빌드 위치 |
+
+`docker compose up`은 콘솔까지 빌드해서 http://localhost:8000 에 올린다.
+
+### API
+
+모든 `/api` 경로는 `Authorization: Bearer <토큰>`이 필요하고 (WebSocket은 `?token=`), 권한은 서버가 토큰으로 정한다.
+
+| 경로 | 권한 | 내용 |
+|---|---|---|
+| `GET /api/state` | 열람 | 현재 화면 전체 (기체, 임무, 제안, 최근 이벤트). `?truth=true`는 시뮬레이터의 실제 위치도 포함 |
+| `GET /api/events?from_seq=&limit=` | 열람 | 이벤트 기록 |
+| `GET /api/replay?until_seq=` | 열람 | 그 시점까지의 기록으로 되살린 화면 |
+| `GET /api/seabed` | 열람 | 해저 지형 격자 (3D용) |
+| `POST /api/proposals/{id}/decision` | 운용자 이상 | `{decision: APPROVE\|REJECT, seen_state_ref}`. 위험도별 결정 권한은 명령 게이트가 다시 검사한다 (409) |
+| `POST /api/assets/{id}/reassign` | 운용자 이상 | 해당 기체의 남은 측선을 다른 기체에 넘기는 제안 만들기 |
+| `POST /api/sim/control` | 운용자 이상 | `{speed, paused}` |
+| `WS /ws` | 열람 | 약 5 Hz로 `state` 전송 |
+
+`seen_state_ref`는 승인하는 사람의 화면이 보여 주던 이벤트 번호이고, 감사 기록에 남는다.
 
 ## M3 시나리오 결과 (`scenarios/auv2_failure.yaml`, 3,600초)
 

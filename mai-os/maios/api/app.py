@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import os
+import time
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -31,12 +33,13 @@ from pydantic import BaseModel, Field
 from maios import __version__
 from maios.api.auth import User, at_least, load_users
 from maios.audit.replay import WorldView, replay
+from maios.audit.store import PostgresEventStore
 from maios.command.gate import DecisionError
 from maios.runtime import SimRuntime, depth_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCENARIO = ROOT / "scenarios" / "auv2_failure.yaml"
-CONSOLE_DIST = ROOT / "console" / "dist"
+CONSOLE_DIST = Path(os.environ.get("MAIOS_CONSOLE_DIST", ROOT / "console" / "dist"))
 
 
 class DecisionBody(BaseModel):
@@ -105,27 +108,46 @@ Authed = Annotated[User, Depends(current_user)]
 Operator = Annotated[User, Depends(require_operator)]
 
 
+async def default_runtime() -> SimRuntime:
+    """Runtime from the environment: MAIOS_SCENARIO, and MAIOS_DATABASE_URL for Postgres.
+
+    Each server start is one simulated run, so with Postgres it gets a schema of its own
+    (a restarted clock cannot be appended to an earlier run's log).
+    """
+    path = os.environ.get("MAIOS_SCENARIO", str(DEFAULT_SCENARIO))
+    dsn = os.environ.get("MAIOS_DATABASE_URL")
+    store = None
+    if dsn:
+        store = await PostgresEventStore.connect(dsn, time.strftime("run_%Y%m%d_%H%M%S"))
+    return SimRuntime(path, store=store)
+
+
 def create_app(
-    runtime_factory: Callable[[], SimRuntime] | None = None,
+    runtime_factory: Callable[[], SimRuntime | Awaitable[SimRuntime]] | None = None,
     autostart: bool = True,
     users_spec: str | None = None,
 ) -> FastAPI:
     users = load_users(users_spec)
-    factory = runtime_factory or (
-        lambda: SimRuntime(os.environ.get("MAIOS_SCENARIO", str(DEFAULT_SCENARIO)))
-    )
+    factory = runtime_factory or default_runtime
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        rt = factory()
+        made = factory()
+        rt = await made if inspect.isawaitable(made) else made
         app.state.rt = rt
         await rt.flush_initial()
         if autostart:
+            # start paused so the operator sees the plan before anything happens;
+            # MAIOS_AUTOPLAY=1 runs from the first second (headless demos)
+            rt.paused = os.environ.get("MAIOS_AUTOPLAY") != "1"
             rt.start()
         try:
             yield
         finally:
             await rt.stop()
+            close = getattr(rt.store, "close", None)
+            if close is not None:
+                await close()
 
     app = FastAPI(title="MAI-OS", version=__version__, lifespan=lifespan)
     app.state.users = users
