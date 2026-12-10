@@ -41,7 +41,7 @@ class SimAdapter:
 
     def send_now(self, cmd: Command) -> DeliveryResult:
         status = self.world.deliver(cmd)
-        return DeliveryResult(command_id=str(cmd.command_id), status=status, t=self.world.t)  # type: ignore[arg-type]
+        return DeliveryResult(command_id=str(cmd.command_id), status=status, t=self.world.t)
 
     def capabilities(self) -> Capabilities:
         return Capabilities(

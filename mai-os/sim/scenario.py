@@ -39,7 +39,7 @@ def load_scenario(path: str | Path, seed: int | None = None) -> Scenario:
         default_interval = comms.report_interval_s if spec.get("kind") != "BUOY" else 30.0
         v = SimVehicle(
             report_interval_s=float(spec.pop("report_interval_s", default_interval)),
-            patrol=patrol,  # type: ignore[arg-type]
+            patrol=patrol,
             **spec,
         )
         if v.kind in ("USV", "BUOY"):

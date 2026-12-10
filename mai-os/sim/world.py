@@ -117,7 +117,7 @@ class SimWorld:
             Observation(
                 obs_id=self._uuid(),
                 asset_id=v.asset_id,
-                kind=kind,  # type: ignore[arg-type]
+                kind=kind,
                 value=value,
                 sigma=sigma,
                 t_observed=t_obs,

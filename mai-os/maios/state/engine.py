@@ -14,7 +14,7 @@ Freshness rule (docs/mai-os/02-architecture.md §4):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from maios.schema import events as ev
@@ -35,6 +35,7 @@ class _Track:
     in_cov_silent_s: float = 0.0
     last_emit_t: float = float("-inf")
     dirty: bool = False
+    last_values: dict[str, dict[str, float | str]] = field(default_factory=dict)
 
 
 class StateEngine:
@@ -102,6 +103,7 @@ class StateEngine:
                     )
                 )
                 continue
+            tr.last_values[o.kind] = dict(o.value)
             tr.last_contact_t = max(tr.last_contact_t or o.t_received, o.t_received)
             tr.in_cov_silent_s = 0.0
             tr.dirty = True

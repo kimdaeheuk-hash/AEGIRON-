@@ -55,7 +55,7 @@ class SimVehicle:
         p = cmd.params
         if cmd.type == "ASSIGN_TASK":
             was_empty = not self.queue
-            self.queue.append(SimTask(str(p["task_id"]), [tuple(x) for x in p["lane"]]))  # type: ignore[misc]
+            self.queue.append(SimTask(str(p["task_id"]), [tuple(x) for x in p["lane"]]))
             # an idle vehicle, or one heading home only because its plan ended, starts
             # the new work; an ordered RETURN_HOME or HOLD stands
             if self.mode == "IDLE" or (self.mode == "HOME" and not self.ordered_home):
