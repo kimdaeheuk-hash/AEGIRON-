@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.7",
   "fastapi>=0.110",
-  "uvicorn>=0.29",
+  "uvicorn[standard]>=0.29",  # [standard] brings the WebSocket library the console needs
   "asyncpg>=0.29",
   "numpy>=1.26",
   "shapely>=2.0",
