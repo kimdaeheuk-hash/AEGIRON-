@@ -131,6 +131,7 @@ REDUCERS: dict[str, Reducer] = {
     ev.LOST_SUSPECTED: _lost,
     ev.TASK_UPSERTED: _task,
     ev.PROPOSAL_CREATED: _proposal,
+    ev.PROPOSAL_UPDATED: _proposal,
     ev.PROPOSAL_DECIDED: _decided,
     ev.COMMAND_UPDATED: _command,
 }

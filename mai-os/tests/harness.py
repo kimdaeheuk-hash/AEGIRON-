@@ -130,3 +130,39 @@ def truth_error(run: Run, asset_id: str, t: float) -> tuple[float, float] | None
     v = run.adapter.world.vehicles[asset_id]
     e, n, _ = est.position_enu_m
     return math.hypot(v.e - e, v.n - n), est.radius95_m
+
+
+# --- M4: the full core against the simulator --------------------------------------
+from maios.core import Core  # noqa: E402
+
+
+def core_for(adapter: SimAdapter) -> Core:
+    eng = engine_for(adapter)  # reuse its coverage
+    core = Core(coverage=eng.coverage, link=adapter)
+    for v in adapter.world.vehicles.values():
+        core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="sim"))  # type: ignore[arg-type]
+    return core
+
+
+def run_core(
+    core: Core,
+    adapter: SimAdapter,
+    until: float,
+    on_tick: Callable[[Core, float], None] | None = None,
+) -> None:
+    while adapter.world.t < until:
+        for o in adapter.step(1.0):
+            core.ingest(o)
+        core.tick(adapter.world.t)
+        if on_tick:
+            on_tick(core, adapter.world.t)
+
+
+def open_proposals(core: Core) -> list:  # type: ignore[type-arg]
+    return [p for p in core.gate.proposals.values() if p.status == "OPEN"]
+
+
+def approve_all(core: Core, t: float) -> None:
+    for p in open_proposals(core):
+        role = "supervisor" if p.risk_level == "L3" else "operator"
+        core.decide(p.proposal_id, "op1", role, "APPROVE")  # type: ignore[arg-type]

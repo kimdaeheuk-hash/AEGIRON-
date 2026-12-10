@@ -1,0 +1,120 @@
+"""Proposals, human approval and per-vehicle dispatch queues.
+
+Nothing reaches a vehicle unless its proposal was approved by a role allowed for
+its risk level (L0/L1 need no approval). Approved commands wait in a queue per
+vehicle and are attempted only when that vehicle is heard from, because an
+acoustic modem can only answer inside a contact window.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from maios.command.policy import can_decide
+from maios.integration import CommandLink
+from maios.schema import events as ev
+from maios.schema.models import Approval, Command, Proposal, RiskLevel, Role
+
+Emit = Callable[[str, str, dict[str, object]], None]
+
+NEEDS_APPROVAL: frozenset[RiskLevel] = frozenset({"L2", "L3"})
+
+
+class DecisionError(PermissionError):
+    """Raised for a decision on a closed proposal or by a role not allowed to make it."""
+
+
+@dataclass
+class CommandGate:
+    emit: Emit
+    proposals: dict[uuid.UUID, Proposal] = field(default_factory=dict)
+    queues: dict[str, list[Command]] = field(default_factory=dict)
+    commands: dict[uuid.UUID, Command] = field(default_factory=dict)
+
+    # --- proposals -----------------------------------------------------------
+    def propose(self, p: Proposal) -> Proposal:
+        self.proposals[p.proposal_id] = p
+        self.emit(ev.PROPOSAL_CREATED, "system", p.model_dump(mode="json"))
+        if p.risk_level not in NEEDS_APPROVAL:
+            self._release(p)
+        return p
+
+    def decide(
+        self, proposal_id: uuid.UUID, user: str, role: Role, decision: str, seen_state_ref: int
+    ) -> Approval:
+        p = self.proposals.get(proposal_id)
+        if p is None:
+            raise DecisionError(f"unknown proposal {proposal_id}")
+        if p.status != "OPEN":
+            raise DecisionError(f"proposal is {p.status}, not OPEN")
+        if not can_decide(role, p.risk_level):
+            raise DecisionError(f"role {role!r} may not decide a {p.risk_level} proposal")
+        a = Approval(
+            approval_id=uuid.uuid4(),
+            proposal_id=proposal_id,
+            user=user,
+            role=role,
+            decision=decision,
+            seen_state_ref=seen_state_ref,
+        )
+        self.emit(ev.PROPOSAL_DECIDED, user, a.model_dump(mode="json"))
+        status = "APPROVED" if decision == "APPROVE" else "REJECTED"
+        self.proposals[proposal_id] = p.model_copy(update={"status": status})
+        if status == "APPROVED":
+            self._release(p)
+        return a
+
+    def expire(self, proposal_id: uuid.UUID, reason: str) -> None:
+        p = self.proposals[proposal_id]
+        if p.status != "OPEN":
+            return
+        p = p.model_copy(update={"status": "EXPIRED", "reason": f"{p.reason} · {reason}"})
+        self.proposals[proposal_id] = p
+        self.emit(ev.PROPOSAL_UPDATED, "system", p.model_dump(mode="json"))
+
+    def _release(self, p: Proposal) -> None:
+        for c in p.commands:
+            self.commands[c.command_id] = c
+            self.queues.setdefault(c.target, []).append(c)
+            self.emit(ev.COMMAND_UPDATED, "system", c.model_dump(mode="json"))
+
+    # --- delivery ------------------------------------------------------------
+    def _set(self, c: Command, delivery: str) -> Command:
+        c = c.model_copy(update={"delivery": delivery})
+        self.commands[c.command_id] = c
+        self.emit(ev.COMMAND_UPDATED, "system", c.model_dump(mode="json"))
+        return c
+
+    def on_contact(self, asset_id: str, t: float, link: CommandLink) -> None:
+        """The vehicle was just heard: try to hand over everything queued for it, in order."""
+        keep: list[Command] = []
+        for c in self.queues.get(asset_id, []):
+            if t > c.expires_t:
+                self._set(c, "EXPIRED")
+                continue
+            result = link.send_now(c)
+            if result.status == "SENT":
+                self._set(c, "SENT")
+            elif result.status == "EXPIRED":
+                self._set(c, "EXPIRED")
+            else:
+                keep.append(c)  # unreachable or lost packet: retry at the next contact
+        self.queues[asset_id] = keep
+
+    def expire_queued(self, t: float) -> None:
+        for aid, q in self.queues.items():
+            alive = []
+            for c in q:
+                if t > c.expires_t:
+                    self._set(c, "EXPIRED")
+                else:
+                    alive.append(c)
+            self.queues[aid] = alive
+
+    def on_ack(self, command_id: str) -> None:
+        key = uuid.UUID(command_id)
+        c = self.commands.get(key)
+        if c is not None and c.delivery in ("SENT", "QUEUED"):
+            self._set(c, "ACKED")

@@ -24,6 +24,12 @@ class Capabilities(BaseModel):
     observation_kinds: list[str]
 
 
+class CommandLink(Protocol):
+    """Synchronous delivery attempt, used by the dispatcher at the moment of contact."""
+
+    def send_now(self, cmd: Command) -> DeliveryResult: ...
+
+
 class PlatformAdapter(Protocol):
     adapter_id: str
 

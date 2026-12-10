@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from maios.schema.models import Observation, Vec2, Vec3
 from maios.state.params import StateParams
 
-MOVING = ("TRANSIT", "ACTIVE")
+MOVING = ("TRANSIT", "ACTIVE", "HOME")
 
 
 def walk(start: Vec2, path: list[Vec2], distance: float) -> Vec2:
@@ -49,6 +49,7 @@ class DeadReckoning:
     done: set[str] = field(default_factory=set)
     based_on: list[Observation] = field(default_factory=list)
     applied_t: dict[str, float] = field(default_factory=dict)
+    home: Vec2 | None = None  # launch point: the first position fix
 
     def update(self, o: Observation) -> None:
         """Apply an observation unless a newer one of the same kind is already applied.
@@ -62,6 +63,8 @@ class DeadReckoning:
         v = o.value
         if o.kind == "position":
             self.fix = (float(v["e"]), float(v["n"]), float(v.get("u", 0.0)))
+            if self.home is None:
+                self.home = (self.fix[0], self.fix[1])
             self.fix_t = o.t_observed
             self.fix_sigma_m = max(o.sigma.get("e", 0.0), o.sigma.get("n", 0.0))
             self.based_on = [o]
@@ -79,13 +82,20 @@ class DeadReckoning:
             self.based_on.append(o)
 
     def path(self, lanes: dict[str, list[Vec2]]) -> list[Vec2] | None:
-        if self.state not in MOVING or not self.task_id or self.task_id not in lanes:
+        """Where the asset will go from its last fix, as far as the operator knows."""
+        if self.state not in MOVING:
             return None
-        pts = list(lanes[self.task_id][self.wp_index :])
-        for tid in self.queued:
-            if tid != self.task_id and tid in lanes:
-                pts.extend(lanes[tid])
-        return pts
+        pts: list[Vec2] = []
+        if self.state != "HOME":
+            if not self.task_id or self.task_id not in lanes:
+                return None
+            pts = list(lanes[self.task_id][self.wp_index :])
+            for tid in self.queued:
+                if tid != self.task_id and tid in lanes:
+                    pts.extend(lanes[tid])
+        if self.params.return_home_at_end and self.home is not None:
+            pts.append(self.home)
+        return pts or None
 
     def predict(self, t: float, lanes: dict[str, list[Vec2]]) -> tuple[Vec3, float]:
         if self.fix is None:

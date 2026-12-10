@@ -37,6 +37,7 @@ class SimVehicle:
     mode: str = "IDLE"  # IDLE, TRANSIT, ACTIVE, HOLD, HOME
     home: Vec2 = (0.0, 0.0)
     next_report_t: float = 0.0
+    ordered_home: bool = False
     _acks: list[str] = field(default_factory=list)
     _patrol_i: int = 0
 
@@ -55,8 +56,9 @@ class SimVehicle:
         if cmd.type == "ASSIGN_TASK":
             was_empty = not self.queue
             self.queue.append(SimTask(str(p["task_id"]), [tuple(x) for x in p["lane"]]))  # type: ignore[misc]
-            # only an idle vehicle starts moving; HOME and HOLD orders stand
-            if self.mode == "IDLE":
+            # an idle vehicle, or one heading home only because its plan ended, starts
+            # the new work; an ordered RETURN_HOME or HOLD stands
+            if self.mode == "IDLE" or (self.mode == "HOME" and not self.ordered_home):
                 self.mode = "TRANSIT"
                 if was_empty:
                     self.wp_index = 0
@@ -70,7 +72,7 @@ class SimVehicle:
         elif cmd.type == "SET_REPORT_INTERVAL":
             self.report_interval_s = float(p["seconds"])
         elif cmd.type == "RETURN_HOME":
-            self.mode = "HOME"
+            self.mode, self.ordered_home = "HOME", True
         elif cmd.type == "HOLD":
             self.mode = "HOLD"
         self._acks.append(str(cmd.command_id))
@@ -103,7 +105,7 @@ class SimVehicle:
 
     def _arrive(self) -> None:
         if self.mode == "HOME":
-            self.mode = "IDLE"
+            self.mode, self.ordered_home = "IDLE", False
             return
         if self.kind == "USV" and self.patrol:
             self._patrol_i += 1
@@ -115,7 +117,8 @@ class SimVehicle:
             self.done.append(task.task_id)
             self.queue.pop(0)
             self.wp_index = 0
-            self.mode = "TRANSIT" if self.queue else "IDLE"
+            # end of plan: come home, back into comms range, to report completion
+            self.mode = "TRANSIT" if self.queue else "HOME"
 
     def step(
         self, dt: float, ce: float, cn: float, depth_fn: Callable[[float, float], float]

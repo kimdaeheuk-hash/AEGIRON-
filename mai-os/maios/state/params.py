@@ -14,6 +14,9 @@ class StateParams:
     k_mps: float = 0.25
     estimate_emit_interval_s: float = 5.0
     sigma_to_r95: float = 2.45  # 2-D Gaussian: 95 % radius ≈ 2.45 σ
+    # Known vehicle behaviour: when its plan ends it returns to its launch point
+    # (the first position it ever reported). Dead reckoning follows that too.
+    return_home_at_end: bool = True
     base_report_interval_s: float = 5.0
     report_interval_s: dict[str, float] = field(default_factory=lambda: {"BUOY": 30.0})
 
