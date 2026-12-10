@@ -86,7 +86,22 @@ class StateEngine:
         self._pending = [o for o in self._pending if o.t_received > t]
         for o in due:
             tr = self.tracks[o.asset_id]
-            tr.dr.update(o)
+            try:
+                tr.dr.update(o)
+            except (KeyError, ValueError, TypeError) as exc:
+                # a malformed message must not stop the loop; record it and move on
+                out.append(
+                    (
+                        ev.INPUT_REJECTED,
+                        {
+                            "asset_id": o.asset_id,
+                            "kind": o.kind,
+                            "obs_id": str(o.obs_id),
+                            "reason": f"{type(exc).__name__}: {exc}",
+                        },
+                    )
+                )
+                continue
             tr.last_contact_t = max(tr.last_contact_t or o.t_received, o.t_received)
             tr.in_cov_silent_s = 0.0
             tr.dirty = True

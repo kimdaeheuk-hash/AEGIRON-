@@ -40,6 +40,7 @@ class WorldView:
     lost: dict[str, float] = field(default_factory=dict)  # asset_id -> t judged lost
     commands: dict[str, Command] = field(default_factory=dict)
     unknown_events: int = 0
+    rejected_inputs: int = 0
 
     def snapshot(self) -> dict[str, Any]:
         """Plain JSON-able dump, for comparison and for the API."""
@@ -60,6 +61,7 @@ class WorldView:
             "lost": dict(sorted(self.lost.items())),
             "commands": {k: v.model_dump(mode="json") for k, v in sorted(self.commands.items())},
             "unknown_events": self.unknown_events,
+            "rejected_inputs": self.rejected_inputs,
         }
 
 
@@ -87,6 +89,10 @@ def _fresh(w: WorldView, e: Event) -> None:
     w.freshness[aid] = new
     if new == Freshness.LIVE:
         w.lost.pop(aid, None)
+
+
+def _rejected_input(w: WorldView, e: Event) -> None:
+    w.rejected_inputs += 1
 
 
 def _lost(w: WorldView, e: Event) -> None:
@@ -129,6 +135,7 @@ REDUCERS: dict[str, Reducer] = {
     ev.ESTIMATE_UPDATED: _estimate,
     ev.FRESHNESS_CHANGED: _fresh,
     ev.LOST_SUSPECTED: _lost,
+    ev.INPUT_REJECTED: _rejected_input,
     ev.TASK_UPSERTED: _task,
     ev.PROPOSAL_CREATED: _proposal,
     ev.PROPOSAL_UPDATED: _proposal,

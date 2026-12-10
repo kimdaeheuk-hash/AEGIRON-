@@ -54,10 +54,11 @@ class Core:
         self.t = 0.0
         self.events: list[Event] = []
         self.engine = StateEngine(self.coverage, self.state_params)
-        self.gate = CommandGate(self._emit_system)
+        self.gate = CommandGate(self._emit_system, new_id=self._id)
         self.assets: dict[str, Asset] = {}
         self.tasks: dict[str, Task] = {}
         self._orphan_proposal: dict[str, uuid.UUID] = {}  # lost asset -> open proposal
+        self._awaiting_candidates: set[str] = set()  # lost assets whose lanes found no taker
         self._proposal_tasks: dict[uuid.UUID, dict[str, list[Task]]] = {}
         self._proposal_born: dict[uuid.UUID, float] = {}
         self._uuid = 0
@@ -102,6 +103,8 @@ class Core:
         surveyors: list[str],
     ) -> Proposal:
         """Split the area into lanes and propose the initial assignment (L2)."""
+        if any(t.mission_id == mission_id for t in self.tasks.values()):
+            raise ValueError(f"mission {mission_id!r} already exists; use a new mission id")
         lanes = lawnmower_lanes(
             mission_id, area["e_min"], area["e_max"], area["n_min"], area["n_max"], spacing_m
         )
@@ -142,15 +145,45 @@ class Core:
         return self.gate.propose(p)
 
     # --- operator ---------------------------------------------------------------------
-    def decide(self, proposal_id: uuid.UUID, user: str, role: Role, decision: str) -> None:
-        self.gate.decide(proposal_id, user, role, decision, seen_state_ref=self.last_seq)
-        if decision == "APPROVE":
-            for tasks in self._proposal_tasks.get(proposal_id, {}).values():
-                for task in tasks:
-                    self._upsert_task(task)
+    def decide(
+        self,
+        proposal_id: uuid.UUID,
+        user: str,
+        role: Role,
+        decision: str,
+        seen_state_ref: int | None = None,
+    ) -> None:
+        """Record a human decision.
+
+        seen_state_ref is the event seq the operator's screen was showing; pass it from
+        the console so an approval made on stale information can be found later.
+        """
+        ref = self.last_seq if seen_state_ref is None else seen_state_ref
+        if not 0 <= ref <= self.last_seq:
+            raise ValueError(f"seen_state_ref {ref} is outside the event log (0..{self.last_seq})")
+        self.gate.decide(proposal_id, user, role, decision, seen_state_ref=ref)
         for lost, pid in list(self._orphan_proposal.items()):
             if pid == proposal_id:
                 del self._orphan_proposal[lost]
+                if decision != "APPROVE":
+                    # the operator said no: lanes stay ORPHANED and visible, and are not
+                    # proposed again until the operator asks (reassign_orphans)
+                    self._awaiting_candidates.discard(lost)
+        if decision != "APPROVE":
+            return
+        assignees: set[str] = set()
+        for asset_id, tasks in self._proposal_tasks.get(proposal_id, {}).items():
+            assignees.add(asset_id)
+            for task in tasks:
+                self._upsert_task(task)
+        # an assignee may have been lost while the proposal waited: hand its lanes on now
+        for asset_id in sorted(assignees):
+            if self.engine.tracks[asset_id].freshness == Freshness.LOST_SUSPECT:
+                self._on_lost(asset_id)
+
+    def reassign_orphans(self, asset_id: str) -> Proposal | None:
+        """Operator asks again for a takeover of a lost vehicle's orphaned lanes."""
+        return self._propose_orphans(asset_id)
 
     def command(self, target: str, type: str, params: dict[str, Any], risk: str) -> Proposal:
         """Operator-initiated command, wrapped in a proposal so it goes through the gate."""
@@ -191,11 +224,25 @@ class Core:
         for pid, born in self._proposal_born.items():
             if t - born > self.params.proposal_ttl_s:
                 self.gate.expire(pid, "결정 시간 초과")
+        for lost, pid in list(self._orphan_proposal.items()):
+            if self.gate.proposals[pid].status != "OPEN":
+                del self._orphan_proposal[lost]
+        for lost in sorted(self._awaiting_candidates):
+            if self.engine.tracks[lost].freshness == Freshness.LOST_SUSPECT:
+                self._propose_orphans(lost)
+            else:
+                self._awaiting_candidates.discard(lost)
 
     def _on_observation(self, o: Observation, heard: list[str]) -> None:
         heard.append(o.asset_id)
         if o.kind == "ack":
-            self.gate.on_ack(str(o.value["command_id"]))
+            try:
+                cid = uuid.UUID(str(o.value["command_id"]))
+            except (KeyError, ValueError) as exc:
+                self._reject(o, f"bad ack: {type(exc).__name__}: {exc}")
+                return
+            if not self.gate.on_ack(cid):
+                self._reject(o, f"ack for unknown command {cid}")
         elif o.kind == "task_progress":
             done = {d for d in str(o.value.get("done", "")).split(",") if d}
             current = str(o.value.get("task_id", ""))
@@ -207,42 +254,68 @@ class Core:
             if task is not None and task.status == "ASSIGNED" and task.assignee == o.asset_id:
                 self._upsert_task(task.model_copy(update={"status": "ACTIVE"}))
 
+    def _reject(self, o: Observation, reason: str) -> None:
+        self.emit(
+            ev.INPUT_REJECTED,
+            "system",
+            {"asset_id": o.asset_id, "kind": o.kind, "obs_id": str(o.obs_id), "reason": reason},
+        )
+
     def _on_lost(self, asset_id: str) -> None:
+        for task in sorted(self.tasks.values(), key=lambda t: t.task_id):
+            if task.assignee == asset_id and task.status in ("ASSIGNED", "ACTIVE"):
+                self._upsert_task(task.model_copy(update={"status": "ORPHANED"}))
+        self._propose_orphans(asset_id)
+
+    def _propose_orphans(self, asset_id: str) -> Proposal | None:
+        if asset_id in self._orphan_proposal:
+            # one open takeover proposal per lost vehicle; lanes orphaned meanwhile are
+            # proposed once that one closes
+            self._awaiting_candidates.add(asset_id)
+            return None
         orphans = [
             t
             for t in sorted(self.tasks.values(), key=lambda t: t.task_id)
-            if t.assignee == asset_id and t.status in ("ASSIGNED", "ACTIVE")
+            if t.assignee == asset_id and t.status == "ORPHANED"
         ]
         if not orphans:
-            return
-        for task in orphans:
-            self._upsert_task(task.model_copy(update={"status": "ORPHANED"}))
+            self._awaiting_candidates.discard(asset_id)
+            return None
         candidates = self._candidates(exclude=asset_id)
         if not candidates:
-            return
-        plan = reassign([self.tasks[t.task_id] for t in orphans], candidates)
+            self._awaiting_candidates.add(asset_id)  # retried every tick
+            return None
+        self._awaiting_candidates.discard(asset_id)
+        plan = reassign(orphans, candidates)
         p = self._propose_assignment(
             plan, f"{asset_id} 손실 의심 → 레인 {len(orphans)}개 재배정", cancel_from=asset_id
         )
         self._orphan_proposal[asset_id] = p.proposal_id
+        return p
 
     def _on_back(self, asset_id: str) -> None:
-        """A vehicle judged lost was heard again before anyone decided: undo the orphaning."""
+        """A vehicle judged lost is heard again: whatever it still holds is its own again."""
+        self._awaiting_candidates.discard(asset_id)
         pid = self._orphan_proposal.pop(asset_id, None)
-        if pid is None:
-            return
-        self.gate.expire(pid, f"{asset_id} 통신 복구")
+        if pid is not None:
+            self.gate.expire(pid, f"{asset_id} 통신 복구")
         for task in list(self.tasks.values()):
             if task.assignee == asset_id and task.status == "ORPHANED":
                 self._upsert_task(task.model_copy(update={"status": "ASSIGNED"}))
 
     def _candidates(self, exclude: str) -> list[Candidate]:
+        """Healthy vehicles that can take lanes. Vehicles being heard (LIVE) come first;
+        silent ones are used only when no vehicle is LIVE, since their commands would wait."""
+        live = self._candidates_with(exclude, {Freshness.LIVE})
+        return live or self._candidates_with(exclude, {Freshness.STALE, Freshness.OUT_OF_RANGE})
+
+    def _candidates_with(self, exclude: str, allowed: set[Freshness]) -> list[Candidate]:
         out: list[Candidate] = []
         for aid, asset in sorted(self.assets.items()):
             if aid == exclude or asset.kind not in ("AUV", "ROV"):
                 continue
             tr = self.engine.tracks[aid]
-            if tr.freshness in (None, Freshness.LOST_SUSPECT) or tr.dr.fix is None:
+            if tr.freshness not in allowed or tr.dr.fix is None:
                 continue
             est = self.engine.estimate(aid, self.t)
             if est is None:
@@ -251,8 +324,13 @@ class Core:
             work = 0.0
             for task in sorted(self.tasks.values(), key=lambda t: t.task_id):
                 if task.assignee == aid and task.status in ("ASSIGNED", "ACTIVE"):
-                    work += math.dist(pos, task.lane[0]) + lane_length(task.lane)
-                    pos = task.lane[-1]
+                    # for the lane it is on, count only what is left of it
+                    rest = (
+                        task.lane[tr.dr.wp_index :] if task.task_id == tr.dr.task_id else task.lane
+                    )
+                    if rest:
+                        work += math.dist(pos, rest[0]) + lane_length(rest)
+                        pos = rest[-1]
             speed = tr.dr.speed_mps or self.params.default_speed_mps
             out.append(Candidate(aid, pos, work, speed))
         return out

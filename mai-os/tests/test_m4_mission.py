@@ -43,7 +43,7 @@ def test_viewer_cannot_decide_and_operator_cannot_approve_l3() -> None:
 def test_low_risk_commands_need_no_approval() -> None:
     ad, core, _ = start()
     p = core.command("AUV-3", "SET_REPORT_INTERVAL", {"seconds": 10}, "L1")
-    assert core.gate.queues["AUV-3"] and p.status == "OPEN"
+    assert core.gate.queues["AUV-3"] and p.status == "APPROVED"
     run_core(core, ad, 30)
     (cmd,) = p.commands
     assert core.gate.commands[cmd.command_id].delivery == "ACKED"

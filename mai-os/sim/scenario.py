@@ -36,8 +36,9 @@ def load_scenario(path: str | Path, seed: int | None = None) -> Scenario:
     for spec in raw["vehicles"]:
         spec = dict(spec)
         patrol = [tuple(p) for p in spec.pop("patrol", [])]
+        default_interval = comms.report_interval_s if spec.get("kind") != "BUOY" else 30.0
         v = SimVehicle(
-            report_interval_s=comms.report_interval_s if spec.get("kind") != "BUOY" else 30.0,
+            report_interval_s=float(spec.pop("report_interval_s", default_interval)),
             patrol=patrol,  # type: ignore[arg-type]
             **spec,
         )

@@ -18,6 +18,7 @@ from maios.schema import events as ev
 from maios.schema.models import Approval, Command, Proposal, RiskLevel, Role
 
 Emit = Callable[[str, str, dict[str, object]], None]
+IdFactory = Callable[[], uuid.UUID]
 
 NEEDS_APPROVAL: frozenset[RiskLevel] = frozenset({"L2", "L3"})
 
@@ -29,6 +30,7 @@ class DecisionError(PermissionError):
 @dataclass
 class CommandGate:
     emit: Emit
+    new_id: IdFactory = uuid.uuid4  # the core injects a deterministic factory
     proposals: dict[uuid.UUID, Proposal] = field(default_factory=dict)
     queues: dict[str, list[Command]] = field(default_factory=dict)
     commands: dict[uuid.UUID, Command] = field(default_factory=dict)
@@ -38,6 +40,10 @@ class CommandGate:
         self.proposals[p.proposal_id] = p
         self.emit(ev.PROPOSAL_CREATED, "system", p.model_dump(mode="json"))
         if p.risk_level not in NEEDS_APPROVAL:
+            # low risk: released at once and closed, so it can never be approved or expired later
+            p = p.model_copy(update={"status": "APPROVED", "reason": f"{p.reason} · 자동 허용"})
+            self.proposals[p.proposal_id] = p
+            self.emit(ev.PROPOSAL_UPDATED, "system", p.model_dump(mode="json"))
             self._release(p)
         return p
 
@@ -52,7 +58,7 @@ class CommandGate:
         if not can_decide(role, p.risk_level):
             raise DecisionError(f"role {role!r} may not decide a {p.risk_level} proposal")
         a = Approval(
-            approval_id=uuid.uuid4(),
+            approval_id=self.new_id(),
             proposal_id=proposal_id,
             user=user,
             role=role,
@@ -91,6 +97,8 @@ class CommandGate:
         """The vehicle was just heard: try to hand over everything queued for it, in order."""
         keep: list[Command] = []
         for c in self.queues.get(asset_id, []):
+            if self.commands[c.command_id].delivery != "QUEUED":
+                continue  # already acknowledged through another path: never resend
             if t > c.expires_t:
                 self._set(c, "EXPIRED")
                 continue
@@ -113,8 +121,13 @@ class CommandGate:
                     alive.append(c)
             self.queues[aid] = alive
 
-    def on_ack(self, command_id: str) -> None:
-        key = uuid.UUID(command_id)
-        c = self.commands.get(key)
-        if c is not None and c.delivery in ("SENT", "QUEUED"):
+    def on_ack(self, command_id: uuid.UUID) -> bool:
+        """Close a command the vehicle confirmed. Returns False for an unknown id."""
+        c = self.commands.get(command_id)
+        if c is None:
+            return False
+        if c.delivery in ("SENT", "QUEUED"):
             self._set(c, "ACKED")
+            q = self.queues.get(c.target, [])
+            self.queues[c.target] = [x for x in q if x.command_id != command_id]
+        return True
