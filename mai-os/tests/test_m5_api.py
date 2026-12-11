@@ -197,8 +197,9 @@ def test_event_list_in_snapshot_survives_a_flood_of_observations(client: TestCli
     advance(client, 900)
     events = client.get("/api/state", headers=VIEW).json()["events"]
     assert events
-    assert len(events) <= 120
-    assert all(e["type"] not in ("OBSERVATION_RECEIVED", "ESTIMATE_UPDATED") for e in events)
+    assert len(events) <= 60
+    hidden = {"OBSERVATION_RECEIVED", "ESTIMATE_UPDATED", "TASK_UPSERTED", "COMMAND_UPDATED"}
+    assert all(e["type"] not in hidden for e in events)
     assert [e["seq"] for e in events] == sorted(e["seq"] for e in events)
 
 

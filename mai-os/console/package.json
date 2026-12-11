@@ -12,6 +12,8 @@
   "dependencies": {
     "@astryxdesign/core": "^0.7.11",
     "@astryxdesign/theme-neutral": "^0.7.11",
+    "@fontsource/chakra-petch": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@heroicons/react": "^2.2.0",
     "@stylexjs/stylex": "^0.19.1",
     "react": "^19.3.1",

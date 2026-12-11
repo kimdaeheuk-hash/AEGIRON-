@@ -66,6 +66,7 @@ export type EventRow = {
   type: string;
   actor: string;
   asset_id?: string | null;
+  detail?: string | null;
 };
 
 export interface Snapshot {

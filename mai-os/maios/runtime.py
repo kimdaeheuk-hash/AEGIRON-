@@ -122,19 +122,28 @@ class SimRuntime:
                 await self._task
             self._task = None
 
-    def _recent_events(self, limit: int = 120) -> list[dict[str, Any]]:
-        """The latest operator-relevant events (observations and estimates are far too frequent)."""
+    # Frequent bookkeeping events (every observation, every lane upsert, every command state
+    # change) stay in the log but would bury what an operator wants to read in the live feed.
+    _FEED_HIDDEN = frozenset(
+        {"OBSERVATION_RECEIVED", "ESTIMATE_UPDATED", "TASK_UPSERTED", "COMMAND_UPDATED"}
+    )
+
+    def _recent_events(self, limit: int = 60) -> list[dict[str, Any]]:
+        """The latest events worth showing an operator, oldest first."""
         out: list[dict[str, Any]] = []
         for e in reversed(self.core.events):
-            if e.type in ("OBSERVATION_RECEIVED", "ESTIMATE_UPDATED"):
+            if e.type in self._FEED_HIDDEN:
                 continue
+            p = e.payload
+            detail = p.get("new") or p.get("decision") or p.get("reason") or p.get("silent_s")
             out.append(
                 {
                     "seq": e.seq,
                     "t": e.t,
                     "type": e.type,
                     "actor": e.actor,
-                    "asset_id": e.payload.get("asset_id") or e.payload.get("target"),
+                    "asset_id": p.get("asset_id") or p.get("target"),
+                    "detail": None if detail is None else str(detail),
                 }
             )
             if len(out) >= limit:

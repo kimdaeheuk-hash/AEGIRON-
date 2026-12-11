@@ -1,0 +1,447 @@
+// HUD panels. Pure presentation: every number comes from the API snapshot.
+
+import type {CSSProperties, ReactNode} from 'react';
+import type {AssetRow, EventRow, ProposalRow, Role, Snapshot, TaskRow, TaskStatus} from './api';
+import {PROJECT} from './project';
+import {PROPOSAL, ROLE_LABEL, TASK, eventText, fmtT, freshnessInfo} from './labels';
+
+const tint = (c: string) => ({'--c': c}) as CSSProperties;
+const num = (v: number | null | undefined, d = 0) => (v === null || v === undefined ? '—' : v.toFixed(d));
+
+export function Gauge({value, label, text}: {value: number; label: string; text: string}) {
+  const pct = Math.max(0, Math.min(1, value)) * 100;
+  return (
+    <div className="gauge">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <circle className="trk" cx="20" cy="20" r="16" />
+        <circle className="val" cx="20" cy="20" r="16" pathLength="100" strokeDasharray={`${pct} 100`} />
+      </svg>
+      <div>
+        <small>{label}</small>
+        <div className="v">{text}</div>
+      </div>
+    </div>
+  );
+}
+
+function BrandMark() {
+  return (
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <path d="M16 2 28 9v14L16 30 4 23V9z" />
+      <path className="wv" d="M8 17c2.7-3 5.3-3 8 0s5.3 3 8 0" />
+      <path d="M16 8v5" opacity=".6" />
+    </svg>
+  );
+}
+
+export function TopBar(props: {
+  snap: Snapshot | null;
+  connected: boolean;
+  replaySeq: number | null;
+  replayT: number | null;
+  role: Role;
+  onRole: (r: Role) => void;
+}) {
+  const {snap, connected, replaySeq, replayT, role, onRole} = props;
+  const units = snap?.assets ?? [];
+  const live = units.filter((a) => a.freshness === 'LIVE').length;
+  const tasks = snap?.tasks ?? [];
+  const done = tasks.filter((t) => t.status === 'DONE').length;
+  const open = snap?.proposals.filter((p) => p.status === 'OPEN').length ?? 0;
+  const lost = units.filter((a) => a.freshness === 'LOST_SUSPECT').length;
+
+  let mode: {text: string; tone: string};
+  if (!connected) mode = {text: 'OFFLINE', tone: 'bad'};
+  else if (replaySeq !== null) mode = {text: `REPLAY #${replaySeq}`, tone: 'warn'};
+  else if (snap?.paused) mode = {text: 'PAUSED', tone: 'dim'};
+  else mode = {text: `LIVE ×${snap?.speed ?? 1}`, tone: 'ok'};
+
+  return (
+    <header className="hud bar">
+      <div className="brand">
+        <BrandMark />
+        <div>
+          <b>{PROJECT.name}</b>
+          <small>
+            {PROJECT.description}
+            {snap ? ` · ${snap.scenario}` : ''}
+          </small>
+        </div>
+      </div>
+      <span className="live" data-s={mode.tone}>
+        <i />
+        {mode.text}
+      </span>
+      <div className="tele">
+        <div className="clock">
+          <small>MISSION CLOCK</small>
+          <div className="v">{snap ? fmtT(replayT ?? snap.t) : 'T+--:--:--'}</div>
+        </div>
+        <Gauge value={units.length ? live / units.length : 0} label="UNITS LIVE" text={`${live}/${units.length}`} />
+        <Gauge value={tasks.length ? done / tasks.length : 0} label="LANES DONE" text={`${done}/${tasks.length}`} />
+        <div className={`kpi ${open ? 'warn' : ''} ${lost ? 'bad' : ''}`}>
+          <small>승인 대기</small>
+          <div className="v">{open}</div>
+        </div>
+        <div className="seg" role="group" aria-label="권한">
+          {(Object.keys(ROLE_LABEL) as Role[]).map((r) => (
+            <button key={r} aria-pressed={role === r} onClick={() => onRole(r)}>
+              {ROLE_LABEL[r]}
+            </button>
+          ))}
+        </div>
+        <span className="chip" data-s={connected ? 'ok' : 'bad'} style={{marginLeft: 0}}>
+          {connected ? '연결됨' : '연결 끊김'}
+        </span>
+      </div>
+    </header>
+  );
+}
+
+function Uncertainty({r95}: {r95: number | null | undefined}) {
+  const REF = 50; // metres across the drawn radius
+  const r = r95 == null ? 0 : Math.min(r95, REF) / REF;
+  return (
+    <div className="unc">
+      <svg viewBox="-60 -60 120 120" preserveAspectRatio="xMidYMid slice" role="img" aria-label="위치 불확실성">
+        {[1, 0.5, 0.2].map((k) => (
+          <circle key={k} r={50 * k} fill="none" stroke="var(--accent)" strokeOpacity=".22" strokeDasharray="2 3" />
+        ))}
+        <path d="M-60 0H60M0-60V60" stroke="var(--accent)" strokeOpacity=".18" />
+        <circle r={Math.max(50 * r, 1.5)} fill="var(--c)" fillOpacity=".18" stroke="var(--c)" strokeWidth="1.2" />
+        <circle r="1.8" fill="var(--c)" />
+      </svg>
+      <span className="ftag">POSITION 95% · ±{num(r95, 1)} m</span>
+    </div>
+  );
+}
+
+export function AssetPanel(props: {
+  asset: AssetRow | null;
+  color: string;
+  role: Role;
+  busy: boolean;
+  notice: string | null;
+  onReassign: (id: string) => void;
+}) {
+  const {asset: a, color, role, busy, notice, onReassign} = props;
+  if (!a) {
+    return (
+      <aside className="hud assetp" aria-label="기체 상세">
+        <div className="ph">
+          <span className="tag">UNIT</span>
+          <h2>기체를 선택하세요</h2>
+        </div>
+        <p className="hint" style={{padding: '0 16px'}}>
+          3D 화면의 기체 카드나 오른쪽 목록을 누르면 상세가 보입니다.
+        </p>
+      </aside>
+    );
+  }
+  const f = freshnessInfo(a.freshness);
+  const batt = a.battery_pct ?? null;
+  const cells = batt === null ? 0 : Math.round(batt / 10);
+  return (
+    <aside className="hud assetp" style={tint(color)} aria-label="기체 상세">
+      <div className="ph">
+        <span className="tag">UNIT</span>
+        <h2>{a.asset_id}</h2>
+        <span className="chip" data-s={f.tone}>
+          {f.label}
+        </span>
+      </div>
+      <div className="a-sub">
+        <span>{a.kind}</span>
+        <span className="mono">{a.age_s == null ? '수신 없음' : `최종 수신 ${a.age_s.toFixed(0)}s 전`}</span>
+      </div>
+      <dl className="kv">
+        <div>
+          <dt>DEPTH</dt>
+          <dd>
+            {num(a.depth_m, 1)} <small>m</small>
+          </dd>
+        </div>
+        <div>
+          <dt>SPEED</dt>
+          <dd>
+            {num(a.speed_mps, 1)} <small>m/s</small>
+          </dd>
+        </div>
+        <div>
+          <dt>HEADING</dt>
+          <dd>
+            {num(a.heading_deg, 0)} <small>°</small>
+          </dd>
+        </div>
+        <div>
+          <dt>WATER TEMP</dt>
+          <dd>
+            {num(a.water_temp_c, 1)} <small>°C</small>
+          </dd>
+        </div>
+        <div className="wide">
+          <dt>BATTERY</dt>
+          <dd>
+            {num(batt, 0)} <small>%</small>
+          </dd>
+          <div className="bat" aria-hidden="true">
+            {Array.from({length: 10}, (_, i) => (
+              <i key={i} className={i < cells ? 'on' : ''} />
+            ))}
+          </div>
+        </div>
+        <div className="wide">
+          <dt>MISSION</dt>
+          <dd>
+            {a.task_id || '—'} <small>· {a.state ?? '—'}</small>
+          </dd>
+        </div>
+        <div className="wide">
+          <dt>EST. POSITION E / N</dt>
+          <dd className="mono">{a.est ? `${a.est.e.toFixed(0)} / ${a.est.n.toFixed(0)} m` : '—'}</dd>
+        </div>
+      </dl>
+      <Uncertainty r95={a.est?.r95} />
+      <div className="act">
+        {notice ? <p className="hint">{notice}</p> : null}
+        <button className="danger" disabled={role === 'viewer' || busy} onClick={() => onReassign(a.asset_id)}>
+          남은 측선 재배정 제안
+        </button>
+        <p className="hint">제안만 만듭니다. 승인함에서 승인하기 전에는 아무 명령도 나가지 않습니다.</p>
+      </div>
+    </aside>
+  );
+}
+
+function commandSummary(p: ProposalRow): string {
+  const by = new Map<string, number>();
+  for (const c of p.commands ?? []) by.set(`${c.target} ${c.type}`, (by.get(`${c.target} ${c.type}`) ?? 0) + 1);
+  return [...by].map(([k, n]) => `${k} ×${n}`).join(' · ');
+}
+
+function SignalBars({tone, bars}: {tone: string; bars: number}) {
+  return (
+    <span className="sig" data-s={tone} aria-hidden="true">
+      {[0, 1, 2, 3].map((i) => (
+        <i key={i} className={i < bars ? 'on' : ''} />
+      ))}
+    </span>
+  );
+}
+
+export function RosterPanel(props: {
+  snap: Snapshot | null;
+  colors: Map<string, string>;
+  selected: string | null;
+  onSelect: (id: string) => void;
+  role: Role;
+  busy: string | null;
+  error: string | null;
+  onDecide: (id: string, decision: 'APPROVE' | 'REJECT') => void;
+}) {
+  const {snap, colors, selected, onSelect, role, busy, error, onDecide} = props;
+  const proposals = snap?.proposals ?? [];
+  const open = proposals.filter((p) => p.status === 'OPEN');
+  const closed = proposals.filter((p) => p.status !== 'OPEN').slice(-3).reverse();
+  const canAct = role !== 'viewer';
+  const events: EventRow[] = snap?.events ?? [];
+
+  return (
+    <aside className="hud rosterp" aria-label="승인함과 기체 목록">
+      <div className="ph">
+        <span className="tag">INBOX</span>
+        <h2>승인함</h2>
+        <span className="r">{open.length ? `${open.length}건 대기` : '대기 없음'}</span>
+      </div>
+      <div className="scrollcol">
+        {error ? <p className="err">{error}</p> : null}
+        <div className="inbox">
+          {open.length === 0 ? <p className="empty">승인 대기 중인 제안이 없습니다</p> : null}
+          {open.map((p) => (
+            <article className="prop" key={p.proposal_id}>
+              <h3>{p.reason}</h3>
+              <p>
+                {p.risk_level} · {commandSummary(p) || '명령 없음'}
+                {p.created_t != null ? ` · 제안 ${fmtT(p.created_t)}` : ''}
+              </p>
+              <div className="btns">
+                <button
+                  className="pri"
+                  disabled={!canAct || busy === p.proposal_id}
+                  onClick={() => onDecide(p.proposal_id, 'APPROVE')}>
+                  승인
+                </button>
+                <button disabled={!canAct || busy === p.proposal_id} onClick={() => onDecide(p.proposal_id, 'REJECT')}>
+                  반려
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+        {closed.length ? (
+          <>
+            <div className="sec">
+              <span>PROCESSED</span>
+            </div>
+            <ul className="done-list">
+              {closed.map((p) => (
+                <li key={p.proposal_id}>
+                  <span>{p.reason}</span>
+                  <span>{PROPOSAL[p.status]}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+
+        <div className="sec">
+          <span>UNITS</span>
+          <span>{snap?.assets.length ?? 0}</span>
+        </div>
+        <div className="fleet">
+          {(snap?.assets ?? []).map((a) => {
+            const f = freshnessInfo(a.freshness);
+            return (
+              <button
+                key={a.asset_id}
+                className="unit"
+                style={tint(colors.get(a.asset_id) ?? '#9fe9ff')}
+                aria-pressed={a.asset_id === selected}
+                onClick={() => onSelect(a.asset_id)}>
+                <span className="u-tag">{a.asset_id}</span>
+                <SignalBars tone={f.tone} bars={f.bars} />
+                <span className="u-st" data-s={f.tone}>
+                  {f.label}
+                </span>
+                <span className="u-bar">
+                  <i style={{width: `${Math.max(0, Math.min(100, a.battery_pct ?? 0))}%`}} />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="sec">
+          <span>EVENT FEED</span>
+        </div>
+        <ul className="feed">
+          {events.length === 0 ? <li style={{display: 'block', color: 'var(--soft)'}}>아직 이벤트가 없습니다</li> : null}
+          {events.slice(0, 14).map((e) => {
+            const t = eventText(e.type, e.detail);
+            return (
+              <li key={e.seq} data-s={t.tone}>
+                <time>{fmtT(e.t).slice(2)}</time>
+                <span>
+                  {e.asset_id ? `${e.asset_id} · ` : ''}
+                  {t.text}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </aside>
+  );
+}
+
+const SPEEDS = [1, 10, 30, 100];
+
+export function PlanPanel(props: {
+  tasks: {task_id: string; assignee: string | null; status: TaskStatus}[];
+  colors: Map<string, string>;
+  selected: string | null;
+  onSelect: (id: string) => void;
+  snap: Snapshot | null;
+  canControl: boolean;
+  onControl: (b: {speed?: number; paused?: boolean}) => void;
+  replaySeq: number | null;
+  onReplay: (seq: number | null) => void;
+  showTruth: boolean;
+  onTruth: (v: boolean) => void;
+}) {
+  const {tasks, colors, selected, onSelect, snap, canControl, onControl, replaySeq, onReplay, showTruth, onTruth} = props;
+  const max = Math.max(snap?.seq ?? 1, 1);
+  const rows = new Map<string, TaskRow[]>();
+  for (const t of [...tasks].sort((x, y) => x.task_id.localeCompare(y.task_id))) {
+    const k = t.assignee ?? '';
+    rows.set(k, [...(rows.get(k) ?? []), t as TaskRow]);
+  }
+  const keys = [...rows.keys()].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+
+  return (
+    <section className="hud planp" aria-label="임무 계획">
+      <div className="plan-head">
+        <span className="tag">MISSION PLAN</span>
+        <h2>측선 {tasks.length}개</h2>
+        <div className="replay">
+          <span>기록</span>
+          <input
+            type="range"
+            aria-label="기록 되감기"
+            min={1}
+            max={max}
+            step={1}
+            value={Math.min(replaySeq ?? max, max)}
+            disabled={!snap}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              onReplay(v >= max ? null : v);
+            }}
+          />
+          <output>#{replaySeq ?? max}</output>
+          <button disabled={replaySeq === null} onClick={() => onReplay(null)}>
+            LIVE
+          </button>
+        </div>
+        <div className="ctl">
+          <label className="tog">
+            <input type="checkbox" checked={showTruth} onChange={(e) => onTruth(e.target.checked)} />
+            시뮬레이터 실제 위치
+          </label>
+          <div className="seg" role="group" aria-label="시뮬레이션 배속">
+            {SPEEDS.map((s) => (
+              <button
+                key={s}
+                aria-pressed={snap?.speed === s}
+                disabled={!canControl || !snap}
+                onClick={() => onControl({speed: s})}>
+                ×{s}
+              </button>
+            ))}
+          </div>
+          <button className="pri" disabled={!canControl || !snap} onClick={() => onControl({paused: !snap?.paused})}>
+            {snap?.paused ? '재개' : '일시정지'}
+          </button>
+        </div>
+      </div>
+      <div className="plan-body">
+        {keys.map((k) => {
+          const list = rows.get(k) ?? [];
+          const done = list.filter((t) => t.status === 'DONE').length;
+          const row: ReactNode = (
+            <div
+              className="prow"
+              key={k || 'none'}
+              data-on={k !== '' && k === selected}
+              style={tint(colors.get(k) ?? '#ffb547')}
+              onClick={() => k && onSelect(k)}>
+              <span className="pl">{k || '미배정'}</span>
+              <div className="lanes">
+                {list.map((t) => (
+                  <span className="ln" key={t.task_id} data-st={t.status} title={`${t.task_id} · ${TASK[t.status]}`}>
+                    {t.task_id}
+                  </span>
+                ))}
+              </div>
+              <span className="pn">
+                {done}/{list.length}
+              </span>
+            </div>
+          );
+          return row;
+        })}
+        {keys.length === 0 ? <p className="hint">측선이 없습니다</p> : null}
+      </div>
+    </section>
+  );
+}
