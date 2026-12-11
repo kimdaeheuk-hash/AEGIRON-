@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "obs_id": {
+      "format": "uuid",
+      "title": "Obs Id",
+      "type": "string"
+    },
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "position",
+        "heading",
+        "speed",
+        "depth",
+        "battery",
+        "water_temp",
+        "current",
+        "task_progress",
+        "ack"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "value": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "title": "Value",
+      "type": "object"
+    },
+    "sigma": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Sigma",
+      "type": "object"
+    },
+    "t_observed": {
+      "title": "T Observed",
+      "type": "number"
+    },
+    "t_received": {
+      "title": "T Received",
+      "type": "number"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "obs_id",
+    "asset_id",
+    "kind",
+    "value",
+    "t_observed",
+    "t_received",
+    "source"
+  ],
+  "title": "Observation",
+  "type": "object"
+}

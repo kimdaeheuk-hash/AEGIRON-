@@ -1,0 +1,79 @@
+# MAI-OS
+
+해양 무인체 선단 운용 코어. 설계 문서: [`../docs/mai-os/`](../docs/mai-os/) · 개발 지시서: [`03-mvp-spec.md`](../docs/mai-os/03-mvp-spec.md)
+
+## 진행 상황
+
+| 마일스톤 | 상태 |
+|---|---|
+| M0 뼈대 (Clock, /health, CI, Docker Compose) | ✅ |
+| M1 데이터 정의, 추가 전용 이벤트 기록, 재생 | ✅ |
+| M2 시뮬레이터 + SimAdapter | ✅ |
+| M3 상태 엔진 | ✅ |
+| M4 임무, 선단, 승인 | ✅ |
+| M5 API와 콘솔 | ✅ |
+| M6 MAVLink 어댑터 | — |
+
+## 실행
+
+```bash
+pip install -e ".[dev]"
+pytest -q                      # PostgreSQL 테스트는 MAIOS_TEST_DATABASE_URL이 있을 때 실행
+python scripts/export_schema.py  # schema-json/ 갱신
+```
+
+### 콘솔 띄우기 (M5)
+
+```bash
+cd console && npm ci && npx vite build && cd ..   # 콘솔을 console/dist 로 빌드
+uvicorn maios.api.app:app --port 8000              # http://localhost:8000
+node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테스트 (새로 띄운 서버 기준)
+```
+
+개발 중에는 `npm run dev` (포트 5173)가 `/api`, `/ws`를 8000으로 넘긴다.
+시뮬레이션은 **일시정지 상태로 시작**한다. 화면 아래 "재개"를 누르거나 `MAIOS_AUTOPLAY=1`로 바로 시작한다.
+
+| 환경변수 | 뜻 |
+|---|---|
+| `MAIOS_SCENARIO` | 시나리오 파일 (기본 `scenarios/auv2_failure.yaml`) |
+| `MAIOS_DATABASE_URL` | 있으면 이벤트를 PostgreSQL에 기록한다. 서버를 띄울 때마다 새 스키마(`run_날짜_시각`)를 쓴다 |
+| `MAIOS_USERS` | `이름:권한:토큰` 목록. 기본값은 **로컬 시연용** 계정(열람·운용자·감독자) — 배포 시 반드시 바꾼다 |
+| `MAIOS_CONSOLE_DIST` | 콘솔 빌드 위치 |
+
+`docker compose up`은 콘솔까지 빌드해서 http://localhost:8000 에 올린다.
+
+### API
+
+모든 `/api` 경로는 `Authorization: Bearer <토큰>`이 필요하고 (WebSocket은 `?token=`), 권한은 서버가 토큰으로 정한다.
+
+| 경로 | 권한 | 내용 |
+|---|---|---|
+| `GET /api/state` | 열람 | 현재 화면 전체 (기체, 임무, 제안, 최근 이벤트). `?truth=true`는 시뮬레이터의 실제 위치도 포함 |
+| `GET /api/events?from_seq=&limit=` | 열람 | 이벤트 기록 |
+| `GET /api/replay?until_seq=` | 열람 | 그 시점까지의 기록으로 되살린 화면 |
+| `GET /api/seabed` | 열람 | 해저 지형 격자 (3D용) |
+| `POST /api/proposals/{id}/decision` | 운용자 이상 | `{decision: APPROVE\|REJECT, seen_state_ref}`. 위험도별 결정 권한은 명령 게이트가 다시 검사한다 (409) |
+| `POST /api/assets/{id}/reassign` | 운용자 이상 | 해당 기체의 남은 측선을 다른 기체에 넘기는 제안 만들기 |
+| `POST /api/sim/control` | 운용자 이상 | `{speed, paused}` |
+| `WS /ws` | 열람 | 약 5 Hz로 `state` 전송 |
+
+`seen_state_ref`는 승인하는 사람의 화면이 보여 주던 이벤트 번호이고, 감사 기록에 남는다.
+
+## M3 시나리오 결과 (`scenarios/auv2_failure.yaml`, 3,600초)
+
+- AUV-2 고장(300초) → **358초에 손실 의심 판정** (마지막 수신 후 60초). 정상 기체 오판 0건.
+- 연락이 끊긴 동안(최대 800초) 실제 위치가 불확실성 원 안에 있던 비율: **100%** (표본 3,409개, 최대 오차 14.9 m)
+- 주의: 시뮬레이터의 기체는 자기 위치를 완벽히 알고 움직인다. 실제 AUV는 관성항법 오차가 쌓이므로,
+  다음 단계에서 시뮬레이터에 항법 오차를 넣고 불확실성 증가율(`k_mps`)을 다시 맞춘다.
+
+## M4 시나리오 결과 (같은 시나리오, 승인 자동 처리)
+
+- 초기 레인 20개 배정은 **운용자 승인(L2) 뒤에만** 기체로 전달된다. 승인 전에는 아무것도 나가지 않는다.
+- 358초 AUV-2 손실 의심 → 남은 레인 5개 **재배정 제안 1건** (AUV-1 2개, AUV-3 2개, AUV-4 1개, 끝나는 시각이 가장 빠른 기체 우선. 지금 통신 중인 기체를 먼저 고른다).
+  같은 제안에 AUV-2용 레인 취소 명령도 들어 있어, AUV-2가 나중에 살아나도 같은 레인을 두 번 하지 않는다.
+- 승인된 명령은 기체별 대기열에서 기다리다 **그 기체의 보고를 받은 순간에** 전달되고, 기체의 수신 확인(ACK)으로 닫힌다.
+- 결과: **레인 20개 모두 완료, 중복 0건**, 5,260초에 임무 종료. 이벤트 34,224건을 재생하면 같은 임무 상태가 나온다. 같은 조건으로 두 번 돌리면 이벤트 기록이 한 글자도 다르지 않다.
+- 결정 전에 기체가 다시 연락되면 재배정 제안은 자동 만료되고 레인은 원래 기체로 돌아간다. 운용자가 거절한 뒤에 돌아와도 마찬가지다.
+- 넘겨받을 기체가 없으면 포기하지 않고, 통신 중인 기체가 생기는 즉시 다시 제안한다.
+- 형식이 잘못된 메시지는 기록(`INPUT_REJECTED`)만 남기고 운용을 멈추지 않는다.
+- 기체는 일이 끝나면 출발점으로 돌아와 완료를 보고한다. 위치 추정도 이 복귀 경로를 따른다.
