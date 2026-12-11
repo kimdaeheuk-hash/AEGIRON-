@@ -35,7 +35,7 @@ from maios.api.auth import User, at_least, load_users
 from maios.audit.replay import WorldView, replay
 from maios.audit.store import PostgresEventStore
 from maios.command.gate import DecisionError
-from maios.runtime import SimRuntime, depth_profile
+from maios.runtime import Runtime, SimRuntime
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCENARIO = ROOT / "scenarios" / "auv2_failure.yaml"
@@ -84,8 +84,8 @@ def replay_view(w: WorldView) -> dict[str, Any]:
     }
 
 
-def get_runtime(request: Request) -> SimRuntime:
-    rt: SimRuntime = request.app.state.rt
+def get_runtime(request: Request) -> Runtime:
+    rt: Runtime = request.app.state.rt
     return rt
 
 
@@ -103,27 +103,32 @@ def require_operator(user: Annotated[User, Depends(current_user)]) -> User:
     return user
 
 
-Rt = Annotated[SimRuntime, Depends(get_runtime)]
+Rt = Annotated[Runtime, Depends(get_runtime)]
 Authed = Annotated[User, Depends(current_user)]
 Operator = Annotated[User, Depends(require_operator)]
 
 
-async def default_runtime() -> SimRuntime:
+async def default_runtime() -> Runtime:
     """Runtime from the environment: MAIOS_SCENARIO, and MAIOS_DATABASE_URL for Postgres.
 
     Each server start is one simulated run, so with Postgres it gets a schema of its own
     (a restarted clock cannot be appended to an earlier run's log).
     """
+    live_config = os.environ.get("MAIOS_LIVE_CONFIG")  # vehicles over MAVLink instead of the sim
     path = os.environ.get("MAIOS_SCENARIO", str(DEFAULT_SCENARIO))
     dsn = os.environ.get("MAIOS_DATABASE_URL")
     store = None
     if dsn:
         store = await PostgresEventStore.connect(dsn, time.strftime("run_%Y%m%d_%H%M%S"))
+    if live_config:
+        from maios.live import LiveRuntime, load_live_config
+
+        return LiveRuntime(load_live_config(live_config), store=store)
     return SimRuntime(path, store=store)
 
 
 def create_app(
-    runtime_factory: Callable[[], SimRuntime | Awaitable[SimRuntime]] | None = None,
+    runtime_factory: Callable[[], Runtime | Awaitable[Runtime]] | None = None,
     autostart: bool = True,
     users_spec: str | None = None,
 ) -> FastAPI:
@@ -139,12 +144,13 @@ def create_app(
         if autostart:
             # start paused so the operator sees the plan before anything happens;
             # MAIOS_AUTOPLAY=1 runs from the first second (headless demos)
-            rt.paused = os.environ.get("MAIOS_AUTOPLAY") != "1"
+            if rt.mode == "sim":
+                rt.paused = os.environ.get("MAIOS_AUTOPLAY") != "1"
             rt.start()
         try:
             yield
         finally:
-            await rt.stop()
+            await rt.aclose()
             close = getattr(rt.store, "close", None)
             if close is not None:
                 await close()
@@ -166,7 +172,7 @@ def create_app(
 
     @app.get("/api/seabed")
     def seabed(rt: Rt, user: Authed) -> dict[str, Any]:
-        return depth_profile(rt.scenario.area)
+        return rt.seabed()
 
     @app.get("/api/events")
     async def events(
@@ -205,6 +211,8 @@ def create_app(
 
     @app.post("/api/sim/control")
     def control(body: ControlBody, rt: Rt, user: Operator) -> dict[str, Any]:
+        if rt.mode != "sim":
+            raise HTTPException(status_code=409, detail="a live run has no simulation controls")
         if body.speed is not None:
             rt.speed = body.speed
         if body.paused is not None:
@@ -217,7 +225,7 @@ def create_app(
             await socket.close(code=4401)
             return
         await socket.accept()
-        rt: SimRuntime = app.state.rt
+        rt: Runtime = app.state.rt
         changed = asyncio.Event()
 
         async def on_change() -> None:

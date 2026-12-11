@@ -11,6 +11,7 @@ dependencies = [
   "numpy>=1.26",
   "shapely>=2.0",
   "pyyaml>=6.0",
+  "pymavlink>=2.4.41",
 ]
 
 [project.optional-dependencies]
@@ -41,5 +42,5 @@ testpaths = ["tests"]
 pythonpath = [".", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["asyncpg", "asyncpg.*", "shapely", "shapely.*", "yaml"]
+module = ["asyncpg", "asyncpg.*", "shapely", "shapely.*", "yaml", "pymavlink", "pymavlink.*"]
 ignore_missing_imports = true

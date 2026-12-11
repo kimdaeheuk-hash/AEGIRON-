@@ -45,6 +45,13 @@ export function eventText(type: string, detail?: string | null): {text: string; 
     if (detail === 'APPROVE') return {text: '제안 승인', tone: 'ok'};
     if (detail === 'REJECT') return {text: '제안 반려', tone: 'dim'};
   }
+  if (type === 'FRESHNESS_CHANGED' && detail) {
+    const f = FRESHNESS[detail];
+    if (f) return {text: `통신 ${f.label}`, tone: f.tone === 'ok' ? 'ok' : f.tone};
+  }
+  if (type === 'LOST_SUSPECTED' && detail && !Number.isNaN(Number(detail))) {
+    return {text: `두절 의심 · ${Math.round(Number(detail))}초 무응답`, tone: 'bad'};
+  }
   const base = EVENT_LABEL[type] ?? {text: type, tone: 'dim' as Tone};
   return {text: detail && type !== 'PROPOSAL_DECIDED' ? `${base.text} · ${detail}` : base.text, tone: base.tone};
 }

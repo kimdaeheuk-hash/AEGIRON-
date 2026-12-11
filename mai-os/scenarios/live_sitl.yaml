@@ -1,0 +1,20 @@
+# Live run against ArduPilot SITL (or real vehicles) over MAVLink.
+#   MAIOS_LIVE_CONFIG=scenarios/live_sitl.yaml python -m uvicorn maios.api.app:app
+# Start SITL with an output to this machine, e.g.:
+#   sim_vehicle.py -v Rover --out udp:127.0.0.1:14550
+name: live_sitl
+origin: {lat: 35.0777, lon: 129.0836}   # the local ENU frame's (0, 0)
+station: {e: 0, n: -100}
+range_m: {AUV: 800, ROV: 800, USV: 5000, BUOY: 5000}
+area: {e_min: -300, e_max: 300, n_min: 0, n_max: 400}
+lane_spacing_m: 100
+flat_depth_m: 30
+surveyors: [USV-1]
+vehicles:
+  - asset_id: USV-1
+    kind: USV
+    connection: "udpin:0.0.0.0:14550"
+    system_id: 1
+    alt_m: 0
+    nav_sigma_m: 3
+    auto_start: false   # true: arm and switch to AUTO right after a mission upload

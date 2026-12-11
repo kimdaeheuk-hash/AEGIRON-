@@ -75,6 +75,7 @@ export interface Snapshot {
   speed: number;
   paused: boolean;
   scenario: string;
+  mode: 'sim' | 'live';
   area: {e_min: number; e_max: number; n_min: number; n_max: number};
   coverage: {station_e: number; station_n: number; range_m: Record<string, number>};
   assets: AssetRow[];

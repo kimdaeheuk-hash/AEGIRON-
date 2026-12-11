@@ -54,7 +54,7 @@ export function TopBar(props: {
   if (!connected) mode = {text: 'OFFLINE', tone: 'bad'};
   else if (replaySeq !== null) mode = {text: `REPLAY #${replaySeq}`, tone: 'warn'};
   else if (snap?.paused) mode = {text: 'PAUSED', tone: 'dim'};
-  else mode = {text: `LIVE ×${snap?.speed ?? 1}`, tone: 'ok'};
+  else mode = {text: snap?.mode === 'live' ? 'LIVE LINK' : `LIVE ×${snap?.speed ?? 1}`, tone: 'ok'};
 
   return (
     <header className="hud bar">
@@ -394,24 +394,30 @@ export function PlanPanel(props: {
           </button>
         </div>
         <div className="ctl">
-          <label className="tog">
-            <input type="checkbox" checked={showTruth} onChange={(e) => onTruth(e.target.checked)} />
-            시뮬레이터 실제 위치
-          </label>
-          <div className="seg" role="group" aria-label="시뮬레이션 배속">
-            {SPEEDS.map((s) => (
-              <button
-                key={s}
-                aria-pressed={snap?.speed === s}
-                disabled={!canControl || !snap}
-                onClick={() => onControl({speed: s})}>
-                ×{s}
+          {snap?.mode === 'live' ? (
+            <span className="hint">실제 기체 연결 · 배속과 시뮬레이터 위치는 없습니다</span>
+          ) : (
+            <>
+              <label className="tog">
+                <input type="checkbox" checked={showTruth} onChange={(e) => onTruth(e.target.checked)} />
+                시뮬레이터 실제 위치
+              </label>
+              <div className="seg" role="group" aria-label="시뮬레이션 배속">
+                {SPEEDS.map((s) => (
+                  <button
+                    key={s}
+                    aria-pressed={snap?.speed === s}
+                    disabled={!canControl || !snap}
+                    onClick={() => onControl({speed: s})}>
+                    ×{s}
+                  </button>
+                ))}
+              </div>
+              <button className="pri" disabled={!canControl || !snap} onClick={() => onControl({paused: !snap?.paused})}>
+                {snap?.paused ? '재개' : '일시정지'}
               </button>
-            ))}
-          </div>
-          <button className="pri" disabled={!canControl || !snap} onClick={() => onControl({paused: !snap?.paused})}>
-            {snap?.paused ? '재개' : '일시정지'}
-          </button>
+            </>
+          )}
         </div>
       </div>
       <div className="plan-body">

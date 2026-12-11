@@ -12,7 +12,7 @@
 | M3 상태 엔진 | ✅ |
 | M4 임무, 선단, 승인 | ✅ |
 | M5 API와 콘솔 | ✅ |
-| M6 MAVLink 어댑터 | — |
+| M6 MAVLink 어댑터 | ✅ (가짜 기체로 검증, 실제 SITL은 아래 절차로 직접 확인) |
 
 ## 실행
 
@@ -39,6 +39,7 @@ node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테�
 | `MAIOS_DATABASE_URL` | 있으면 이벤트를 PostgreSQL에 기록한다. 서버를 띄울 때마다 새 스키마(`run_날짜_시각`)를 쓴다 |
 | `MAIOS_USERS` | `이름:권한:토큰` 목록. 기본값은 **로컬 시연용** 계정(열람·운용자·감독자) — 배포 시 반드시 바꾼다 |
 | `MAIOS_CONSOLE_DIST` | 콘솔 빌드 위치 |
+| `MAIOS_LIVE_CONFIG` | 있으면 시뮬레이터 대신 **MAVLink 기체**로 운용한다 (아래 M6). 예: `scenarios/live_sitl.yaml` |
 
 `docker compose up`은 콘솔까지 빌드해서 http://localhost:8000 에 올린다.
 
@@ -77,3 +78,38 @@ node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테�
 - 넘겨받을 기체가 없으면 포기하지 않고, 통신 중인 기체가 생기는 즉시 다시 제안한다.
 - 형식이 잘못된 메시지는 기록(`INPUT_REJECTED`)만 남기고 운용을 멈추지 않는다.
 - 기체는 일이 끝나면 출발점으로 돌아와 완료를 보고한다. 위치 추정도 이 복귀 경로를 따른다.
+
+### 실제 기체·SITL 연결 (M6)
+
+`adapters/mavlink/`가 ArduPilot 기체(SITL 또는 실기체)를 같은 코어에 붙인다. 설정은 `scenarios/live_sitl.yaml` 참고.
+
+```bash
+# 1) ArduPilot SITL (예: 소형 선박 Rover). ardupilot 소스에서:
+sim_vehicle.py -v Rover --out udp:127.0.0.1:14550
+# 2) 콘솔 서버를 실시간 모드로
+MAIOS_LIVE_CONFIG=scenarios/live_sitl.yaml uvicorn maios.api.app:app --port 8000
+```
+
+SITL이 없을 때는 프로토콜만 흉내 내는 가짜 기체로 같은 흐름을 볼 수 있다 (물리 시뮬레이터가 아니다):
+
+```bash
+python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
+```
+
+| MAVLink | MAI-OS |
+|---|---|
+| `GLOBAL_POSITION_INT` | 위치 (로컬 ENU, `origin` 기준), AUV/ROV는 수심 |
+| `VFR_HUD` | 속도, 방위 |
+| `SYS_STATUS`, `BATTERY_STATUS` | 배터리 (-1 = 모름은 보고하지 않음) |
+| `HEARTBEAT` | 비행 모드·시동 상태 → 임무 상태 (AUTO+시동 = 수행 중, HOLD, RTL = 복귀) |
+| `MISSION_CURRENT`, `MISSION_ITEM_REACHED` | 현재 측선·웨이포인트, 측선 완료 |
+| 승인된 `ASSIGN_TASK`/`CANCEL_TASK` | `MISSION_COUNT` → `MISSION_ITEM_INT` → `MISSION_ACK` 로 **미션 전체를 다시 업로드** |
+| `HOLD`, `RETURN_HOME` | `DO_SET_MODE` (HOLD, RTL) |
+
+- 명령은 기체가 **실제로 받아들였을 때만** ACKED가 된다. 업로드가 거부되거나 응답이 없으면 SENT에 머물고 `adapter.failures()`에 남는다.
+- **시동·AUTO 전환은 자동으로 하지 않는다.** 기체 설정에 `auto_start: true`를 줘야 업로드 직후 시동을 걸고 AUTO로 바꾼다.
+- 미션을 다시 올리면 ArduPilot은 처음부터 다시 시작하므로, 진행 중이던 측선은 그 측선의 처음부터 다시 간다.
+- 하트비트가 5초 없으면 명령은 UNREACHABLE이 되어 대기하고, 다시 들리면 전달된다. 상태는 기존 규칙대로 STALE → LOST_SUSPECT/OUT_OF_RANGE 로 바뀐다.
+- 실시간 모드에는 배속, 일시정지, 시뮬레이터 실제 위치가 없다 (`POST /api/sim/control`은 409).
+- 해저 지형은 아직 연결하지 않아 콘솔은 평평한 바닥(`flat_depth_m`)을 그린다.
+- 하트비트만 오고 위치가 없는 기체(수중 항법 센서가 없는 ROV 등)는 관측이 없어 LIVE가 되지 않는다.

@@ -42,3 +42,14 @@ class SimClock:
         if t < self._t:
             raise ValueError("SimClock cannot run backwards")
         self._t = t
+
+
+class ElapsedClock:
+    """Real time as seconds since this clock was created (the mission clock of a live run)."""
+
+    def __init__(self, base: Clock | None = None) -> None:
+        self._base: Clock = base or WallClock()
+        self._t0 = self._base.now()
+
+    def now(self) -> float:
+        return self._base.now() - self._t0

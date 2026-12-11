@@ -1,7 +1,7 @@
-"""Run a scenario live: simulator → core → event store, at a chosen speed.
+"""Runtimes: something that feeds the core (simulator or vehicles) → core → event store.
 
-The runtime owns the only Core instance. Every change to it (ticks and human
-decisions) happens under one asyncio lock, so the event log stays ordered.
+`Runtime` is the base the API talks to. `SimRuntime` runs a scenario at a chosen speed;
+`LiveRuntime` (maios/live.py) is fed by real or SITL vehicles on the wall clock.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 from adapters.sim import SimAdapter
 from maios.audit.store import EventStore, MemoryEventStore
 from maios.core import Core
+from maios.integration import CommandLink
 from maios.schema.models import Asset, Event, Role
 from maios.state.params import Coverage
 from sim.scenario import load_scenario
@@ -24,57 +25,34 @@ from sim.scenario import load_scenario
 Listener = Callable[[], Awaitable[None]]
 
 
-class SimRuntime:
-    def __init__(
-        self,
-        scenario_path: str | Path,
-        store: EventStore | None = None,
-        speed: float = 10.0,
-        step_s: float = 1.0,
-    ) -> None:
-        self.scenario = load_scenario(scenario_path)
-        self.adapter = SimAdapter(self.scenario)
-        c = self.scenario.world.comms
-        cov = Coverage(
-            station_e=c.station_e,
-            station_n=c.station_n,
-            range_m={
-                "AUV": c.acoustic_range_m,
-                "ROV": c.acoustic_range_m,
-                "USV": c.rf_range_m,
-                "BUOY": c.rf_range_m,
-            },
-        )
+class Runtime:
+    """What the API needs from a running system, whatever feeds it.
+
+    The runtime owns the only Core instance. Every change to it (ticks and human
+    decisions) happens under one asyncio lock, so the event log stays ordered.
+    """
+
+    mode = "sim"  # "sim" or "live": the console hides simulator-only controls for a live run
+    name: str
+    area: dict[str, float]
+    core: Core
+
+    def __init__(self, store: EventStore | None, speed: float) -> None:
         self.store: EventStore = store or MemoryEventStore()
         self._pending: list[Event] = []
-        self.core = Core(coverage=cov, link=self.adapter, sink=self._pending.append)
         self.speed = speed
-        self.step_s = step_s
         self.paused = False
         self.lock = asyncio.Lock()
         self.listeners: set[Listener] = set()
         self._task: asyncio.Task[None] | None = None
-        for v in self.scenario.world.vehicles.values():
-            self.core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="sim"))
-        sc = self.scenario
-        self.core.plan_survey("M1", sc.area, sc.lane_spacing_m, sc.surveyors)
 
-    # --- stepping ----------------------------------------------------------------
+    def _make_core(self, coverage: Coverage, link: CommandLink) -> Core:
+        return Core(coverage=coverage, link=link, sink=self._pending.append)
+
     async def _flush(self) -> None:
         batch, self._pending[:] = list(self._pending), []
         for e in batch:
             await self.store.append(e.type, e.actor, e.payload, e.t)
-
-    async def advance(self, seconds: float) -> None:
-        """Step the world forward (used by the loop and by tests)."""
-        steps = max(1, round(seconds / self.step_s))
-        async with self.lock:
-            for _ in range(steps):
-                for o in self.adapter.step(self.step_s):
-                    self.core.ingest(o)
-                self.core.tick(self.adapter.world.t)
-            await self._flush()
-        await self._notify()
 
     async def decide(
         self, proposal_id: uuid.UUID, user: str, role: Role, decision: str, seen: int | None
@@ -102,14 +80,7 @@ class SimRuntime:
 
     # --- live loop ----------------------------------------------------------------
     async def _loop(self) -> None:
-        while True:
-            if self.paused or self.speed <= 0:
-                await asyncio.sleep(0.1)
-                continue
-            # aim for ~10 updates per real second; each covers speed/10 sim seconds
-            sim_chunk = max(self.step_s, self.speed / 10.0)
-            await self.advance(sim_chunk)
-            await asyncio.sleep(sim_chunk / self.speed)
+        raise NotImplementedError
 
     def start(self) -> None:
         if self._task is None:
@@ -121,6 +92,18 @@ class SimRuntime:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+
+    async def aclose(self) -> None:
+        """Stop the loop and release whatever feeds the core."""
+        await self.stop()
+
+    # --- views ----------------------------------------------------------------------
+    def seabed(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def _truth(self) -> dict[str, Any] | None:
+        """Simulator ground truth, for runtimes that have one."""
+        return None
 
     # Frequent bookkeeping events (every observation, every lane upsert, every command state
     # change) stay in the log but would bury what an operator wants to read in the live feed.
@@ -151,7 +134,6 @@ class SimRuntime:
         out.reverse()
         return out
 
-    # --- views ----------------------------------------------------------------------
     def snapshot(self, truth: bool = False) -> dict[str, Any]:
         core, t = self.core, self.core.t
         assets = []
@@ -187,8 +169,9 @@ class SimRuntime:
             "seq": core.last_seq,
             "speed": self.speed,
             "paused": self.paused,
-            "scenario": self.scenario.name,
-            "area": self.scenario.area,
+            "scenario": self.name,
+            "mode": self.mode,
+            "area": self.area,
             "coverage": {
                 "station_e": core.coverage.station_e,
                 "station_n": core.coverage.station_n,
@@ -220,21 +203,78 @@ class SimRuntime:
             ],
             "events": self._recent_events(),
         }
-        if truth:
-            snap["sim_truth"] = {
-                aid: {
-                    "e": round(v.e, 1),
-                    "n": round(v.n, 1),
-                    "u": round(v.u, 1),
-                    "failed": v.failed,
-                }
-                for aid, v in self.scenario.world.vehicles.items()
-            }
+        if truth and (gt := self._truth()) is not None:
+            snap["sim_truth"] = gt
         return snap
 
 
-def depth_profile(scenario_area: dict[str, float], step: float = 40.0) -> dict[str, Any]:
-    """Seabed grid for the console's 3D view (sim world, shared like a chart)."""
+class SimRuntime(Runtime):
+    def __init__(
+        self,
+        scenario_path: str | Path,
+        store: EventStore | None = None,
+        speed: float = 10.0,
+        step_s: float = 1.0,
+    ) -> None:
+        super().__init__(store, speed)
+        self.scenario = load_scenario(scenario_path)
+        self.name = self.scenario.name
+        self.area = self.scenario.area
+        self.adapter = SimAdapter(self.scenario)
+        c = self.scenario.world.comms
+        cov = Coverage(
+            station_e=c.station_e,
+            station_n=c.station_n,
+            range_m={
+                "AUV": c.acoustic_range_m,
+                "ROV": c.acoustic_range_m,
+                "USV": c.rf_range_m,
+                "BUOY": c.rf_range_m,
+            },
+        )
+        self.core = self._make_core(cov, self.adapter)
+        self.step_s = step_s
+        for v in self.scenario.world.vehicles.values():
+            self.core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="sim"))
+        sc = self.scenario
+        self.core.plan_survey("M1", sc.area, sc.lane_spacing_m, sc.surveyors)
+
+    async def advance(self, seconds: float) -> None:
+        """Step the world forward (used by the loop and by tests)."""
+        steps = max(1, round(seconds / self.step_s))
+        async with self.lock:
+            for _ in range(steps):
+                for o in self.adapter.step(self.step_s):
+                    self.core.ingest(o)
+                self.core.tick(self.adapter.world.t)
+            await self._flush()
+        await self._notify()
+
+    async def _loop(self) -> None:
+        while True:
+            if self.paused or self.speed <= 0:
+                await asyncio.sleep(0.1)
+                continue
+            # aim for ~10 updates per real second; each covers speed/10 sim seconds
+            sim_chunk = max(self.step_s, self.speed / 10.0)
+            await self.advance(sim_chunk)
+            await asyncio.sleep(sim_chunk / self.speed)
+
+    def seabed(self) -> dict[str, Any]:
+        return depth_profile(self.scenario.area)
+
+    def _truth(self) -> dict[str, Any] | None:
+        return {
+            aid: {"e": round(v.e, 1), "n": round(v.n, 1), "u": round(v.u, 1), "failed": v.failed}
+            for aid, v in self.scenario.world.vehicles.items()
+        }
+
+
+def depth_profile(
+    scenario_area: dict[str, float], step: float = 40.0, flat_m: float | None = None
+) -> dict[str, Any]:
+    """Seabed grid for the console's 3D view. The sim world's chart, or a flat bottom of
+    `flat_m` metres where no chart is known (live runs)."""
     from sim.world import seabed_depth_m
 
     e0, e1 = scenario_area["e_min"] - 200, scenario_area["e_max"] + 200
@@ -242,7 +282,10 @@ def depth_profile(scenario_area: dict[str, float], step: float = 40.0) -> dict[s
     ne = int(math.ceil((e1 - e0) / step)) + 1
     nn = int(math.ceil((n1 - n0) / step)) + 1
     rows = [
-        [round(seabed_depth_m(e0 + i * step, n0 + j * step), 2) for i in range(ne)]
+        [
+            round(flat_m if flat_m is not None else seabed_depth_m(e0 + i * step, n0 + j * step), 2)
+            for i in range(ne)
+        ]
         for j in range(nn)
     ]
     return {"e0": e0, "n0": n0, "step": step, "ne": ne, "nn": nn, "depth_m": rows}
