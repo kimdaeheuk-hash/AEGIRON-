@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "seq": {
+      "title": "Seq",
+      "type": "integer"
+    },
+    "t": {
+      "title": "T",
+      "type": "number"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    },
+    "actor": {
+      "title": "Actor",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    }
+  },
+  "required": [
+    "seq",
+    "t",
+    "type",
+    "actor",
+    "payload"
+  ],
+  "title": "Event",
+  "type": "object"
+}

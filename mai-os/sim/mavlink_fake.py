@@ -1,0 +1,208 @@
+"""A MAVLink vehicle that speaks just enough ArduPilot to exercise MavlinkAdapter.
+
+It is NOT a physics simulator and not ArduPilot. It stands in for SITL where SITL cannot be
+installed (CI, this sandbox): heartbeat and telemetry streams, the MISSION_* upload protocol,
+DO_SET_MODE, arm/disarm, data-stream requests, and a straight-line flight along the mission.
+Run `python -m sim.mavlink_fake --help` to use it by hand against a live MAI-OS server.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import threading
+import time
+from typing import Any
+
+from adapters.mavlink.geo import LocalFrame
+
+ROVER_MODES = {"MANUAL": 0, "HOLD": 4, "AUTO": 10, "RTL": 11}
+
+
+class FakeMavVehicle:
+    def __init__(
+        self,
+        connection: str,
+        origin: tuple[float, float],
+        start_enu: tuple[float, float] = (0.0, 0.0),
+        system_id: int = 1,
+        speed_mps: float = 8.0,
+        rate_hz: float = 10.0,
+        battery_pct: int = 90,
+    ) -> None:
+        from pymavlink import mavutil
+
+        self.mavutil = mavutil
+        self.conn = mavutil.mavlink_connection(
+            connection, source_system=system_id, source_component=1
+        )
+        self.frame = LocalFrame(*origin)
+        self.system_id = system_id
+        self.e, self.n = start_enu
+        self.speed_mps = speed_mps
+        self.rate_hz = rate_hz
+        self.battery_pct = battery_pct
+        self.heading_deg = 0.0
+        self.mode = "HOLD"
+        self.armed = False
+        self.alive = True
+        self.mission: list[tuple[int, int, int, int, float]] = []  # seq, cmd, lat_e7, lon_e7, alt
+        self.missions_received = 0
+        self.stream_requests = 0
+        self.drop_next_count_messages = 0  # test hook: ignore MISSION_COUNT this many times
+        self.reject_missions = False
+        self._incoming: dict[int, tuple[int, int, int, int, float]] = {}
+        self._expected = 0
+        self._target_seq = 1
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="fake-mav")
+
+    def start(self) -> FakeMavVehicle:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        """Go silent, as if SITL had been killed."""
+        self.alive = False
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        self.conn.close()
+
+    # --- the vehicle's loop -----------------------------------------------------------
+    def _run(self) -> None:
+        dt = 1.0 / self.rate_hz
+        next_hb = 0.0
+        last = time.monotonic()
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if now >= next_hb:
+                next_hb = now + 1.0
+                self._heartbeat()
+            self._handle_incoming()
+            self._fly(now - last)
+            last = now
+            self._telemetry()
+            self._stop.wait(dt)
+
+    def _heartbeat(self) -> None:
+        m = self.mavutil.mavlink
+        base = 1 | (128 if self.armed else 0)
+        self.conn.mav.heartbeat_send(
+            m.MAV_TYPE_GROUND_ROVER, m.MAV_AUTOPILOT_ARDUPILOTMEGA, base, ROVER_MODES[self.mode], 4
+        )
+
+    def _telemetry(self) -> None:
+        lat, lon = self.frame.to_geo(self.e, self.n)
+        hdg = round(self.heading_deg * 100) % 36000
+        moving = self.armed and self.mode == "AUTO"
+        self.conn.mav.global_position_int_send(
+            int(time.monotonic() * 1000) & 0xFFFFFFFF, round(lat * 1e7), round(lon * 1e7),
+            0, 0, 0, 0, 0, hdg,
+        )  # fmt: skip
+        self.conn.mav.vfr_hud_send(
+            self.speed_mps if moving else 0.0, self.speed_mps if moving else 0.0,
+            round(self.heading_deg) % 360, 50, 0.0, 0.0,
+        )  # fmt: skip
+        self.conn.mav.sys_status_send(0, 0, 0, 500, 12000, -1, self.battery_pct, 0, 0, 0, 0, 0, 0)
+
+    def _fly(self, dt: float) -> None:
+        if not (self.armed and self.mode == "AUTO") or self._target_seq >= len(self.mission):
+            return
+        _, _, lat_e7, lon_e7, _ = self.mission[self._target_seq]
+        te, tn = self.frame.to_enu(lat_e7 / 1e7, lon_e7 / 1e7)
+        d = math.hypot(te - self.e, tn - self.n)
+        step = self.speed_mps * dt
+        if d <= max(step, 0.5):
+            self.e, self.n = te, tn
+            self.conn.mav.mission_item_reached_send(self._target_seq)
+            self._target_seq += 1
+            self.conn.mav.mission_current_send(min(self._target_seq, len(self.mission) - 1))
+            return
+        self.heading_deg = math.degrees(math.atan2(te - self.e, tn - self.n)) % 360.0
+        self.e += (te - self.e) / d * step
+        self.n += (tn - self.n) / d * step
+
+    # --- inbound messages -------------------------------------------------------------
+    def _handle_incoming(self) -> None:
+        while (msg := self.conn.recv_match(blocking=False)) is not None:
+            handler = getattr(self, f"_on_{msg.get_type().lower()}", None)
+            if handler is not None:
+                handler(msg)
+
+    def _on_mission_count(self, msg: Any) -> None:
+        if self.drop_next_count_messages > 0:
+            self.drop_next_count_messages -= 1
+            return
+        m = self.mavutil.mavlink
+        if self.reject_missions:
+            self.conn.mav.mission_ack_send(255, 0, m.MAV_MISSION_DENIED, m.MAV_MISSION_TYPE_MISSION)
+            return
+        self._expected, self._incoming = int(msg.count), {}
+        self.conn.mav.mission_request_int_send(255, 0, 0, m.MAV_MISSION_TYPE_MISSION)
+
+    def _on_mission_item_int(self, msg: Any) -> None:
+        m = self.mavutil.mavlink
+        self._incoming[int(msg.seq)] = (
+            int(msg.seq),
+            int(msg.command),
+            int(msg.x),
+            int(msg.y),
+            float(msg.z),
+        )
+        if len(self._incoming) < self._expected:
+            self.conn.mav.mission_request_int_send(
+                255, 0, int(msg.seq) + 1, m.MAV_MISSION_TYPE_MISSION
+            )
+            return
+        self.mission = [self._incoming[i] for i in sorted(self._incoming)]
+        self.missions_received += 1
+        self._target_seq = 1
+        self.conn.mav.mission_ack_send(255, 0, m.MAV_MISSION_ACCEPTED, m.MAV_MISSION_TYPE_MISSION)
+
+    def _on_mission_clear_all(self, msg: Any) -> None:
+        m = self.mavutil.mavlink
+        self.mission, self._target_seq = [], 1
+        self.conn.mav.mission_ack_send(255, 0, m.MAV_MISSION_ACCEPTED, m.MAV_MISSION_TYPE_MISSION)
+
+    def _on_request_data_stream(self, msg: Any) -> None:
+        self.stream_requests += 1
+
+    def _on_command_long(self, msg: Any) -> None:
+        m = self.mavutil.mavlink
+        result = m.MAV_RESULT_ACCEPTED
+        if msg.command == m.MAV_CMD_DO_SET_MODE:
+            names = {v: k for k, v in ROVER_MODES.items()}
+            if int(msg.param2) in names:
+                self.mode = names[int(msg.param2)]
+                self._heartbeat()  # like ArduPilot: announce a mode change at once
+            else:
+                result = m.MAV_RESULT_DENIED
+        elif msg.command == m.MAV_CMD_COMPONENT_ARM_DISARM:
+            self.armed = msg.param1 >= 0.5
+            self._heartbeat()
+        else:
+            result = m.MAV_RESULT_UNSUPPORTED
+        self.conn.mav.command_ack_send(msg.command, result)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Fake ArduPilot-like vehicle for MAI-OS (not SITL).")
+    p.add_argument("--connection", default="udpout:127.0.0.1:14550")
+    p.add_argument("--origin", default="35.0777,129.0836", help="lat,lon of the local frame")
+    p.add_argument("--start", default="0,-120", help="start position east,north in metres")
+    p.add_argument("--system-id", type=int, default=1)
+    p.add_argument("--speed", type=float, default=8.0)
+    a = p.parse_args()
+    lat, lon = (float(x) for x in a.origin.split(","))
+    e, n = (float(x) for x in a.start.split(","))
+    v = FakeMavVehicle(a.connection, (lat, lon), (e, n), a.system_id, a.speed).start()
+    print(f"fake vehicle {a.system_id} on {a.connection}; Ctrl-C to stop")
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        v.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,86 @@
+name: mai-os
+
+on:
+  push:
+    paths: ["mai-os/**", ".github/workflows/mai-os.yml"]
+  pull_request:
+    paths: ["mai-os/**", ".github/workflows/mai-os.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mai-os
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: maios
+          POSTGRES_PASSWORD: maios
+          POSTGRES_DB: maios_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U maios" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      MAIOS_TEST_DATABASE_URL: postgresql://maios:maios@localhost:5432/maios_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest -q
+
+  console:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mai-os/console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mai-os/console/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -b
+      - run: npx oxlint
+      - run: npx vite build
+
+  smoke:
+    # the real server with the built console, driven by a browser
+    runs-on: ubuntu-latest
+    needs: console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mai-os/console/package-lock.json
+      - run: pip install -e .
+        working-directory: mai-os
+      - run: npm ci --no-audit --no-fund && npx vite build
+        working-directory: mai-os/console
+      - run: npm install --no-save --no-audit --no-fund playwright && npx playwright install --with-deps chromium
+        working-directory: mai-os/console
+      - name: Start the server
+        working-directory: mai-os
+        run: |
+          nohup python -m uvicorn maios.api.app:app --port 8000 > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+      - name: Browser smoke test
+        working-directory: mai-os/console
+        run: node e2e/smoke.mjs http://localhost:8000
+      - name: Server log
+        if: failure()
+        run: cat mai-os/server.log

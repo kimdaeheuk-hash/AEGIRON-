@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "asset_id": {
+      "title": "Asset Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "AUV",
+        "ROV",
+        "USV",
+        "BUOY",
+        "STATION"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "adapter_id": {
+      "title": "Adapter Id",
+      "type": "string"
+    },
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    }
+  },
+  "required": [
+    "asset_id",
+    "kind",
+    "adapter_id"
+  ],
+  "title": "Asset",
+  "type": "object"
+}
