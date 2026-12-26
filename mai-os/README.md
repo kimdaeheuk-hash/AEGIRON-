@@ -12,7 +12,7 @@
 | M3 상태 엔진 | ✅ |
 | M4 임무, 선단, 승인 | ✅ |
 | M5 API와 콘솔 | ✅ |
-| M6 MAVLink 어댑터 | ✅ (ArduPilot Rover SITL 4.x로 실제 확인, 자동 테스트는 가짜 기체) |
+| M6 MAVLink 어댑터 | ✅ (ArduPilot 4.7.3 SITL Rover·Sub로 실제 확인, 자동 테스트는 가짜 기체) |
 
 ## 실행
 
@@ -106,9 +106,9 @@ python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
 | `VFR_HUD` | 속도, 방위 |
 | `SYS_STATUS`, `BATTERY_STATUS` | 배터리 (-1 = 모름은 보고하지 않음) |
 | `HEARTBEAT` | 비행 모드·시동 상태 → 임무 상태 (AUTO+시동 = 수행 중, HOLD, RTL = 복귀) |
-| `MISSION_CURRENT`, `MISSION_ITEM_REACHED` | 현재 측선·웨이포인트, 측선 완료 |
+| `MISSION_CURRENT`, `MISSION_ITEM_REACHED` | 현재 측선·웨이포인트, 측선 완료 (기체가 그 자리에 있고 다음 하트비트도 시동 상태일 때만 인정) |
 | 승인된 `ASSIGN_TASK`/`CANCEL_TASK` | `MISSION_COUNT` → `MISSION_ITEM_INT` → `MISSION_ACK` 로 **미션 전체를 다시 업로드** |
-| `HOLD`, `RETURN_HOME` | `DO_SET_MODE` (HOLD, RTL) |
+| `HOLD`, `RETURN_HOME` | `DO_SET_MODE` (HOLD 또는 Sub의 POSHOLD, RTL). ArduSub에는 RTL이 없어 `RETURN_HOME`은 실패로 남는다 |
 
 - 명령은 기체가 **실제로 받아들였을 때만** ACKED가 된다. 업로드가 거부되거나 응답이 없으면 SENT에 머물고 `adapter.failures()`에 남는다.
 - **시동·AUTO 전환은 자동으로 하지 않는다.** 기체 설정에 `auto_start: true`를 줘야 업로드 직후 시동을 걸고 AUTO로 바꾼다.
@@ -116,7 +116,12 @@ python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
   (예: `auto_start: the vehicle refused to arm: PreArm: 3D Accel calibration needed`). 미션 업로드는 이미 끝난 뒤라 명령은 ACKED다.
   기본 파라미터 없이 띄운 SITL은 가속도계 보정이 없어 이 점검에 걸린다: `MAV_CMD_PREFLIGHT_CALIBRATION`(param5=4)로 한 번 보정하거나
   ArduPilot의 `Tools/autotest/default_params/rover.parm`을 `--defaults`로 준다.
-- 미션을 다시 올리면 ArduPilot은 처음부터 다시 시작하므로, 진행 중이던 측선은 그 측선의 처음부터 다시 간다.
+- 주행 중에 계획이 바뀌면 **정지 → 업로드 → 첫 측선부터 → AUTO 재개** 순서로 한다. ArduPilot은 업로드 뒤에도 현재 번호를 유지해서
+  그대로 두면 다른 측선을 가리킨다. 끝난 측선은 빼고 올리며, 진행 중이던 측선은 그 측선의 처음부터 다시 간다. 업로드가 실패하면 정지한 채로 둔다.
+- ArduSub는 시동이 꺼지는 순간(통신 두절 안전장치 등) 남은 웨이포인트를 전부 "도달"로 보고한다. 그래서 도달 보고만으로는 측선을 완료로 치지 않는다.
+- SITL을 `--speedup 5`처럼 빠르게 돌리면 1초마다 보내는 하트비트가 기체 시간으로 5초 간격이 되어 이 안전장치가 걸린다. 2배속 이하로 쓴다.
+- 기체 연결(TCP 등)이 끊기거나 아직 없으면 1초 간격으로 계속 다시 연결한다.
+- `adapter.failures()`는 아직 서버 로그에만 보이고 콘솔 화면에는 나오지 않는다.
 - 하트비트가 5초 없으면 명령은 UNREACHABLE이 되어 대기하고, 다시 들리면 전달된다. 상태는 기존 규칙대로 STALE → LOST_SUSPECT/OUT_OF_RANGE 로 바뀐다.
 - 실시간 모드에는 배속, 일시정지, 시뮬레이터 실제 위치가 없다 (`POST /api/sim/control`은 409).
 - 해저 지형은 아직 연결하지 않아 콘솔은 평평한 바닥(`flat_depth_m`)을 그린다.
