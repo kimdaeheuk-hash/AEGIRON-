@@ -12,7 +12,7 @@
 | M3 상태 엔진 | ✅ |
 | M4 임무, 선단, 승인 | ✅ |
 | M5 API와 콘솔 | ✅ |
-| M6 MAVLink 어댑터 | ✅ (가짜 기체로 검증, 실제 SITL은 아래 절차로 직접 확인) |
+| M6 MAVLink 어댑터 | ✅ (ArduPilot Rover SITL 4.x로 실제 확인, 자동 테스트는 가짜 기체) |
 
 ## 실행
 
@@ -90,6 +90,10 @@ sim_vehicle.py -v Rover --out udp:127.0.0.1:14550
 MAIOS_LIVE_CONFIG=scenarios/live_sitl.yaml uvicorn maios.api.app:app --port 8000
 ```
 
+SITL 바이너리만 있으면 소스 빌드 없이도 된다 (`firmware.ardupilot.org/Rover/stable/SITL_x86_64_linux_gnu/ardurover`).
+`./ardurover --model rover --home 35.0777,129.0836,0,0 -I0` 로 띄우면 `tcp:127.0.0.1:5760`에 붙는다
+(설정의 `connection`을 `tcp:127.0.0.1:5760`으로 바꾼다).
+
 SITL이 없을 때는 프로토콜만 흉내 내는 가짜 기체로 같은 흐름을 볼 수 있다 (물리 시뮬레이터가 아니다):
 
 ```bash
@@ -108,6 +112,10 @@ python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
 
 - 명령은 기체가 **실제로 받아들였을 때만** ACKED가 된다. 업로드가 거부되거나 응답이 없으면 SENT에 머물고 `adapter.failures()`에 남는다.
 - **시동·AUTO 전환은 자동으로 하지 않는다.** 기체 설정에 `auto_start: true`를 줘야 업로드 직후 시동을 걸고 AUTO로 바꾼다.
+- ArduPilot의 사전 점검(pre-arm)이 시동을 거부하면 `adapter.failures()`에 기체가 준 사유가 남는다
+  (예: `auto_start: the vehicle refused to arm: PreArm: 3D Accel calibration needed`). 미션 업로드는 이미 끝난 뒤라 명령은 ACKED다.
+  기본 파라미터 없이 띄운 SITL은 가속도계 보정이 없어 이 점검에 걸린다: `MAV_CMD_PREFLIGHT_CALIBRATION`(param5=4)로 한 번 보정하거나
+  ArduPilot의 `Tools/autotest/default_params/rover.parm`을 `--defaults`로 준다.
 - 미션을 다시 올리면 ArduPilot은 처음부터 다시 시작하므로, 진행 중이던 측선은 그 측선의 처음부터 다시 간다.
 - 하트비트가 5초 없으면 명령은 UNREACHABLE이 되어 대기하고, 다시 들리면 전달된다. 상태는 기존 규칙대로 STALE → LOST_SUSPECT/OUT_OF_RANGE 로 바뀐다.
 - 실시간 모드에는 배속, 일시정지, 시뮬레이터 실제 위치가 없다 (`POST /api/sim/control`은 409).
