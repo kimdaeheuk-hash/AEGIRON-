@@ -17,6 +17,8 @@ from typing import Any
 from adapters.mavlink.geo import LocalFrame
 
 ROVER_MODES = {"MANUAL": 0, "HOLD": 4, "AUTO": 10, "RTL": 11}
+SUB_MODES = {"MANUAL": 19, "POSHOLD": 16, "AUTO": 3}  # ArduSub has no HOLD and no RTL
+MAV_TYPE_ROVER, MAV_TYPE_SUB = 10, 12
 
 
 class FakeMavVehicle:
@@ -52,6 +54,7 @@ class FakeMavVehicle:
         self.drop_next_count_messages = 0  # test hook: ignore MISSION_COUNT this many times
         self.reject_missions = False
         self.reject_arm = False  # like a failed pre-arm check
+        self.is_sub = False  # ArduSub's modes, and its habit of "reaching" points while disarmed
         self._incoming: dict[int, tuple[int, int, int, int, float]] = {}
         self._expected = 0
         self._target_seq = 1
@@ -85,11 +88,18 @@ class FakeMavVehicle:
             self._telemetry()
             self._stop.wait(dt)
 
+    def _modes(self) -> dict[str, int]:
+        return SUB_MODES if self.is_sub else ROVER_MODES
+
     def _heartbeat(self) -> None:
         m = self.mavutil.mavlink
         base = 1 | (128 if self.armed else 0)
         self.conn.mav.heartbeat_send(
-            m.MAV_TYPE_GROUND_ROVER, m.MAV_AUTOPILOT_ARDUPILOTMEGA, base, ROVER_MODES[self.mode], 4
+            MAV_TYPE_SUB if self.is_sub else MAV_TYPE_ROVER,
+            m.MAV_AUTOPILOT_ARDUPILOTMEGA,
+            base,
+            self._modes()[self.mode],
+            4,
         )
 
     def _telemetry(self) -> None:
@@ -156,14 +166,27 @@ class FakeMavVehicle:
             )
             return
         self.mission = [self._incoming[i] for i in sorted(self._incoming)]
-        self.missions_received += 1
-        self._target_seq = 1
+        self.missions_received += 1  # like ArduPilot, the current item number is kept
         self.conn.mav.mission_ack_send(255, 0, m.MAV_MISSION_ACCEPTED, m.MAV_MISSION_TYPE_MISSION)
 
     def _on_mission_clear_all(self, msg: Any) -> None:
         m = self.mavutil.mavlink
         self.mission, self._target_seq = [], 1
         self.conn.mav.mission_ack_send(255, 0, m.MAV_MISSION_ACCEPTED, m.MAV_MISSION_TYPE_MISSION)
+
+    def _on_mission_set_current(self, msg: Any) -> None:
+        self._target_seq = int(msg.seq)
+
+    def _skip_through(self) -> None:
+        """What ArduSub does in AUTO when it is not armed: every point counts as reached."""
+        while self._target_seq < len(self.mission):
+            self.conn.mav.mission_item_reached_send(self._target_seq)
+            self._target_seq += 1
+
+    def failsafe_disarm(self) -> None:
+        """Test hook: disarm without being asked; the heartbeat says so only later."""
+        self.armed = False
+        self._skip_through()
 
     def _on_request_data_stream(self, msg: Any) -> None:
         self.stream_requests += 1
@@ -172,10 +195,12 @@ class FakeMavVehicle:
         m = self.mavutil.mavlink
         result = m.MAV_RESULT_ACCEPTED
         if msg.command == m.MAV_CMD_DO_SET_MODE:
-            names = {v: k for k, v in ROVER_MODES.items()}
+            names = {v: k for k, v in self._modes().items()}
             if int(msg.param2) in names:
                 self.mode = names[int(msg.param2)]
                 self._heartbeat()  # like ArduPilot: announce a mode change at once
+                if self.is_sub and self.mode == "AUTO" and not self.armed:
+                    self._skip_through()
             else:
                 result = m.MAV_RESULT_DENIED
         elif msg.command == m.MAV_CMD_COMPONENT_ARM_DISARM:

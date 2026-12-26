@@ -13,6 +13,7 @@ Pure: no I/O, no clock of its own. The caller passes the receive time of each me
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from adapters.mavlink.geo import LocalFrame
@@ -22,6 +23,7 @@ Row = tuple[str, dict[str, float | str], dict[str, float]]
 
 ARMED_FLAG = 128  # MAV_MODE_FLAG_SAFETY_ARMED
 HEADING_UNKNOWN = 65535
+REACHED_MARGIN_M = 5.0  # waypoint radius; plus 3 sigma of position error (see _is_at)
 MIN_INTERVAL_S = {"position": 1.0, "speed": 1.0, "heading": 1.0, "depth": 1.0, "battery": 5.0}
 
 
@@ -42,12 +44,15 @@ class Telemetry:
         self.armed = False
         self.current_seq = 0
         self.last_geo: tuple[float, float] | None = None
+        self.rejected_reached = 0
+        self._unconfirmed: set[str] = set()  # lanes reported finished since the last heartbeat
         self._last_emit: dict[str, float] = {}
 
     # --- mission bookkeeping (called by the adapter after a successful upload) ----------
     def set_plan(self, plan: MissionPlan) -> None:
         self.plan = plan
         self.current_seq = 0
+        self._unconfirmed.clear()
 
     def progress_row(self) -> Row:
         pending = [t for t in self.plan.task_ids() if t not in self.done]
@@ -72,7 +77,7 @@ class Telemetry:
     def _state(self, has_work: bool) -> str:
         if self.mode == "RTL":
             return "HOME"
-        if self.mode == "HOLD":
+        if self.mode in ("HOLD", "POSHOLD"):
             return "HOLD"
         if self.armed and self.mode == "AUTO" and has_work:
             return "ACTIVE"
@@ -94,6 +99,13 @@ class Telemetry:
         mode, armed = mode_name(msg), bool(msg.base_mode & ARMED_FLAG)
         changed = (mode, armed) != (self.mode, self.armed)
         self.mode, self.armed = mode, armed
+        if self._unconfirmed:
+            if armed:
+                self.done |= self._unconfirmed
+                changed = True
+            else:
+                self.rejected_reached += len(self._unconfirmed)
+            self._unconfirmed.clear()
         return [self.progress_row()] if changed else []
 
     def _on_global_position_int(self, msg: Any, t: float) -> list[Row]:
@@ -138,5 +150,18 @@ class Telemetry:
     def _on_mission_item_reached(self, msg: Any, t: float) -> list[Row]:
         loc = self.plan.locate(int(msg.seq))
         if loc is not None and loc[2]:  # the last point of a lane: that lane is finished
-            self.done.add(loc[0])
+            # ArduSub reports every remaining waypoint as reached the moment it is disarmed (for
+            # example by a failsafe), before a heartbeat says so. Hence two conditions: the
+            # vehicle is at the lane's end now, and the next heartbeat still says armed.
+            if self.armed and self._is_at(int(msg.seq)):
+                self._unconfirmed.add(loc[0])
+            else:
+                self.rejected_reached += 1
         return [self.progress_row()]
+
+    def _is_at(self, seq: int) -> bool:
+        if self.last_geo is None:
+            return False
+        e, n = self.frame.to_enu(*self.last_geo)
+        we, wn = self.plan.waypoints()[seq - 1]
+        return math.hypot(we - e, wn - n) <= REACHED_MARGIN_M + 3.0 * self.nav_sigma_m
