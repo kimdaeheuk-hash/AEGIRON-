@@ -83,6 +83,7 @@ class _Link:
         self.jobs: queue.SimpleQueue[Command] = queue.SimpleQueue()
         self.last_heartbeat: float | None = None
         self.failures: list[str] = []
+        self._last_text = ""  # latest STATUSTEXT from the vehicle (pre-arm reasons)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.run, name=f"mav-{cfg.asset_id}", daemon=True)
         self._next_gcs_heartbeat = 0.0
@@ -140,6 +141,8 @@ class _Link:
 
     def _on_message(self, msg: Any) -> None:
         t = self.clock.now()
+        if msg.get_type() == "STATUSTEXT":
+            self._last_text = str(msg.text).strip()
         if msg.get_type() == "HEARTBEAT":
             first_or_back = not self.alive()
             self.last_heartbeat = t
@@ -201,8 +204,7 @@ class _Link:
             for kind, value, sigma in (self.tel.progress_row(),):
                 self._emit(kind, value, sigma, self.clock.now())
             if self.cfg.auto_start and plan.lanes:
-                self._set_mode("AUTO")
-                self._arm()
+                self._auto_start()
             for cmd in batch:
                 self._ack(cmd)
         else:
@@ -221,6 +223,18 @@ class _Link:
             self._ack(cmd)
         else:
             self._fail(f"{cmd.type} was not accepted")
+
+    def _auto_start(self) -> None:
+        """Switch to AUTO and arm. The mission is already on the vehicle either way; a refusal
+        (ArduPilot's pre-arm checks) is recorded with the vehicle's own reason, never hidden."""
+        if not self._set_mode("AUTO"):
+            self._fail("auto_start: the vehicle did not accept AUTO mode")
+            return
+        self._last_text = ""
+        if not self._arm():
+            self._wait(set(), 0.4)  # the reason (STATUSTEXT) can trail the refusal
+            reason = f": {self._last_text}" if self._last_text else ""
+            self._fail(f"auto_start: the vehicle refused to arm{reason}")
 
     def _fail(self, why: str) -> None:
         log.warning("%s: %s", self.cfg.asset_id, why)

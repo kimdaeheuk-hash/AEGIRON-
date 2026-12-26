@@ -324,6 +324,25 @@ async def test_auto_start_flies_the_lane_and_reports_it_done() -> None:
         await r.adapter.close()
 
 
+async def test_auto_start_reports_a_refused_arm_with_the_vehicles_reason() -> None:
+    r = Rig(auto_start=True, reject_arm=True)
+    await r.adapter.connect()
+    r.vehicle.start()
+    try:
+        await eventually(lambda: r.adapter.link_alive("USV-1"))
+        r.adapter.send_now(
+            cmd("USV-1", "ASSIGN_TASK", task_id="L1", lane=[[0.0, 0.0], [50.0, 0.0]])
+        )
+        await eventually(lambda: bool(r.adapter.failures()), 10.0)
+        why = r.adapter.failures()["USV-1"][0]
+        assert "refused to arm" in why and "PreArm: fake check failed" in why
+        assert not r.vehicle.armed
+        assert len(r.kinds("ack")) == 1  # the mission itself did arrive and is acknowledged
+    finally:
+        r.vehicle.stop()
+        await r.adapter.close()
+
+
 # --- the whole chain: vehicle -> adapter -> core -> events -> API -------------------------
 def live_config(port: int, surveyors: bool = True) -> LiveConfig:
     base = load_live_config(LIVE_YAML)

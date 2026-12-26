@@ -51,6 +51,7 @@ class FakeMavVehicle:
         self.stream_requests = 0
         self.drop_next_count_messages = 0  # test hook: ignore MISSION_COUNT this many times
         self.reject_missions = False
+        self.reject_arm = False  # like a failed pre-arm check
         self._incoming: dict[int, tuple[int, int, int, int, float]] = {}
         self._expected = 0
         self._target_seq = 1
@@ -178,8 +179,12 @@ class FakeMavVehicle:
             else:
                 result = m.MAV_RESULT_DENIED
         elif msg.command == m.MAV_CMD_COMPONENT_ARM_DISARM:
-            self.armed = msg.param1 >= 0.5
-            self._heartbeat()
+            if msg.param1 >= 0.5 and self.reject_arm:
+                result = m.MAV_RESULT_FAILED
+                self.conn.mav.statustext_send(m.MAV_SEVERITY_CRITICAL, b"PreArm: fake check failed")
+            else:
+                self.armed = msg.param1 >= 0.5
+                self._heartbeat()
         else:
             result = m.MAV_RESULT_UNSUPPORTED
         self.conn.mav.command_ack_send(msg.command, result)
