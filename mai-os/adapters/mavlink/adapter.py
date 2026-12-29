@@ -61,6 +61,7 @@ class VehicleConfig:
     auto_start: bool = False  # arm and switch to AUTO after a mission upload
 
 
+STOP_COMMANDS = ("HOLD", "RETURN_HOME")  # done before everything else that is waiting
 PLAN_COMMANDS = ("ASSIGN_TASK", "CANCEL_TASK")
 ConnectionFactory = Callable[[VehicleConfig], Any]
 
@@ -229,10 +230,14 @@ class _Link:
         hb = self.last_heartbeat
         return hb is None or self.clock.now() - hb > SILENT_S
 
-    def _drop_expired(self) -> None:
+    def _take_jobs(self) -> None:
         with contextlib.suppress(queue.Empty):
             while True:
                 self._todo.append(self.jobs.get_nowait())
+        self._todo.sort(key=lambda c: c.type not in STOP_COMMANDS)  # stable: stops come first
+
+    def _drop_expired(self) -> None:
+        self._take_jobs()
         now = self.clock.now()
         for cmd in [c for c in self._todo if now > c.expires_t]:
             self._refuse(cmd, "expired before the vehicle confirmed it", "EXPIRED")
@@ -258,6 +263,7 @@ class _Link:
                 log.exception("%s: command failed", self.cfg.asset_id)
                 for cmd in group:
                     self._refuse(cmd, f"{type(exc).__name__}: {exc}")
+            self._take_jobs()  # a stop may have come in meanwhile
 
     def _refuse_unless_silent(self, group: list[Command], reason: str) -> None:
         """No answer because the vehicle went quiet is not a refusal: keep those for later."""
@@ -318,6 +324,9 @@ class _Link:
             ok = self._hold()
         elif cmd.type == "RETURN_HOME":
             self._stop_ordered = True
+            if "RTL" not in (self.conn.mode_mapping() or {}):  # ArduSub
+                self._refuse(cmd, "this vehicle has no return mode (RTL)")
+                return
             ok = self._set_mode("RTL")
         elif cmd.type == "SET_REPORT_INTERVAL":
             self.tel.report_interval_s = max(float(cmd.params["seconds"]), 0.1)
@@ -341,6 +350,10 @@ class _Link:
             self._wait(set(), 0.4)  # the reason (STATUSTEXT) can trail the refusal
             reason = f": {self._last_text}" if self._last_text else ""
             self._problem(f"auto_start: the vehicle refused to arm{reason}")
+            return
+        if self._stop_ordered:  # it came in while the vehicle was arming
+            if not was_armed:
+                self._disarm()
             return
         if not self._set_mode("AUTO"):
             self._problem("auto_start: the vehicle did not accept AUTO mode")
@@ -534,6 +547,8 @@ class MavlinkAdapter:
         if not link.alive():
             return result("UNREACHABLE", "no heartbeat")
         link.jobs.put(cmd)
+        if cmd.type in STOP_COMMANDS:
+            link._stop_ordered = True  # counts from now: an upload in progress must not start it
         return result("SENT")
 
     def capabilities(self) -> Capabilities:

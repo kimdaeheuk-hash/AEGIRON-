@@ -21,7 +21,7 @@ from maios.audit.store import EventStore, MemoryEventStore
 from maios.core import Core
 from maios.integration import CommandLink
 from maios.schema import events as ev
-from maios.schema.models import Asset, Event, Role
+from maios.schema.models import Asset, CommandType, Event, Proposal, Role
 from maios.state.params import Coverage
 from sim.scenario import load_scenario
 
@@ -104,6 +104,13 @@ class Runtime:
             await self._flush()
         await self._notify()
         return None if p is None else str(p.proposal_id)
+
+    async def order(self, asset_id: str, type: CommandType, user: str) -> Proposal:
+        async with self.lock:
+            p = self.core.order(asset_id, type, user)
+            await self._flush()
+        await self._notify()
+        return p
 
     async def flush_initial(self) -> None:
         async with self.lock:
@@ -201,6 +208,7 @@ class Runtime:
             tr = core.engine.tracks[aid]
             est = core.engine.estimate(aid, t)
             lv = tr.last_values
+            order = core.gate.last_order(aid)
             row: dict[str, Any] = {
                 "asset_id": aid,
                 "kind": asset.kind,
@@ -221,6 +229,9 @@ class Runtime:
                 "state": tr.dr.state,
                 "task_id": tr.dr.task_id,
                 "wp_index": tr.dr.wp_index,
+                "order": None
+                if order is None
+                else {"type": order.type, "delivery": order.delivery, "detail": order.detail},
                 "water_temp_c": lv.get("water_temp", {}).get("c"),
             }
             assets.append(row)

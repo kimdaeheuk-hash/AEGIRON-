@@ -1,7 +1,7 @@
 // HUD panels. Pure presentation: every number comes from the API snapshot.
 
 import type {CSSProperties, ReactNode} from 'react';
-import type {AssetRow, EventRow, ProposalRow, Role, Snapshot, TaskRow, TaskStatus} from './api';
+import type {AssetRow, EventRow, OrderType, ProposalRow, Role, Snapshot, TaskRow, TaskStatus} from './api';
 import {PROJECT} from './project';
 import {PROPOSAL, ROLE_LABEL, TASK, eventText, fmtT, freshnessInfo} from './labels';
 
@@ -116,8 +116,55 @@ function Uncertainty({r95}: {r95: number | null | undefined}) {
   );
 }
 
+const ORDER: Record<OrderType, string> = {HOLD: '정지', RETURN_HOME: '귀환'};
+
+/** What became of the last stop or return order, in one line. */
+function orderStatus(a: AssetRow, returnAsked: boolean): {text: string; tone: string} | null {
+  const o = a.order;
+  if (o) {
+    const name = ORDER[o.type];
+    if (o.delivery === 'QUEUED') return {text: `${name} 명령 대기 중 · 기체가 들리면 바로 전달됩니다`, tone: 'warn'};
+    if (o.delivery === 'SENT') return {text: `${name} 명령 전달됨 · 기체의 확인을 기다립니다`, tone: 'warn'};
+    if (o.delivery === 'FAILED') return {text: `${name} 명령을 기체가 거부함: ${o.detail}`, tone: 'bad'};
+    if (o.delivery === 'EXPIRED') return {text: `${name} 명령 만료: ${o.detail}`, tone: 'bad'};
+  }
+  if (returnAsked) return {text: '귀환 요청이 승인함에 있습니다 · 감독자 승인 필요', tone: 'warn'};
+  if (a.state === 'HOLD') return {text: '정지 중 · 콘솔에는 아직 재개 명령이 없습니다', tone: 'ok'};
+  if (a.state === 'HOME') return {text: '귀환 중', tone: 'ok'};
+  return null;
+}
+
+function Orders(props: {asset: AssetRow; proposals: ProposalRow[]; role: Role; busy: string | null; onOrder: (id: string, t: OrderType) => void}) {
+  const {asset: a, proposals, role, busy, onOrder} = props;
+  if (a.kind === 'BUOY') return null; // moored
+  const returnAsked = proposals.some(
+    (p) => p.status === 'OPEN' && p.commands?.some((c) => c.target === a.asset_id && c.type === 'RETURN_HOME'),
+  );
+  const st = orderStatus(a, returnAsked);
+  const off = role === 'viewer';
+  return (
+    <div className="orders">
+      <button className="stop" disabled={off || busy === `HOLD:${a.asset_id}`} onClick={() => onOrder(a.asset_id, 'HOLD')}>
+        {a.asset_id} 정지
+      </button>
+      <button disabled={off || returnAsked || busy === `RETURN_HOME:${a.asset_id}`} onClick={() => onOrder(a.asset_id, 'RETURN_HOME')}>
+        귀환 요청
+      </button>
+      {st ? (
+        <p role="status" data-s={st.tone}>
+          {st.text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function AssetPanel(props: {
   asset: AssetRow | null;
+  proposals: ProposalRow[];
+  orderBusy: string | null;
+  orderError: string | null;
+  onOrder: (id: string, t: OrderType) => void;
   color: string;
   role: Role;
   busy: boolean;
@@ -154,6 +201,12 @@ export function AssetPanel(props: {
         <span>{a.kind}</span>
         <span className="mono">{a.age_s == null ? '수신 없음' : `최종 수신 ${a.age_s.toFixed(0)}s 전`}</span>
       </div>
+      <Orders asset={a} proposals={props.proposals} role={role} busy={props.orderBusy} onOrder={props.onOrder} />
+      {props.orderError ? (
+        <p className="err" role="alert">
+          {props.orderError}
+        </p>
+      ) : null}
       <dl className="kv">
         <div>
           <dt>DEPTH</dt>
@@ -219,9 +272,18 @@ function commandSummary(p: ProposalRow): string {
   return [...by].map(([k, n]) => `${k} ×${n}`).join(' · ');
 }
 
-/** Commands of the latest approved proposal that never took effect, one line per vehicle. */
+const isOrder = (type: string) => type in ORDER;
+
+/** Stop and return orders that did not work: shown whichever unit is selected. */
+function orderProblems(assets: AssetRow[]): string[] {
+  return assets
+    .filter((a) => a.order?.delivery === 'FAILED' || a.order?.delivery === 'EXPIRED')
+    .map((a) => `${a.asset_id} ${orderStatus(a, false)?.text}`);
+}
+
+/** Commands of the latest approved plan that never took effect, one line per vehicle. */
 function commandProblems(proposals: ProposalRow[]): string[] {
-  const last = proposals.filter((p) => p.status === 'APPROVED').at(-1);
+  const last = proposals.filter((p) => p.status === 'APPROVED' && !p.commands?.every((c) => isOrder(c.type))).at(-1);
   const by = new Map<string, number>();
   for (const c of last?.commands ?? []) {
     if (c.delivery !== 'FAILED' && c.delivery !== 'EXPIRED') continue;
@@ -256,10 +318,11 @@ export function RosterPanel(props: {
   const proposals = snap?.proposals ?? [];
   const open = proposals.filter((p) => p.status === 'OPEN');
   const closed = proposals.filter((p) => p.status !== 'OPEN').slice(-3).reverse();
-  const problems = commandProblems(proposals);
+  const problems = [...orderProblems(snap?.assets ?? []), ...commandProblems(proposals)];
   // lanes nobody was given: the plan was rejected or timed out
   const unplanned = open.length === 0 && (snap?.tasks ?? []).some((t) => t.status === 'PLANNED');
   const canAct = role !== 'viewer';
+  const mayDecide = (p: ProposalRow) => (p.risk_level === 'L3' ? role === 'supervisor' : canAct);
   const events: EventRow[] = snap?.events ?? [];
 
   return (
@@ -283,16 +346,17 @@ export function RosterPanel(props: {
               <h3>{p.reason}</h3>
               <p>
                 {p.risk_level} · {commandSummary(p) || '명령 없음'}
+                {p.risk_level === 'L3' ? ' · 감독자만 결정' : ''}
                 {p.created_t != null ? ` · 제안 ${fmtT(p.created_t)}` : ''}
               </p>
               <div className="btns">
                 <button
                   className="pri"
-                  disabled={!canAct || busy === p.proposal_id}
+                  disabled={!mayDecide(p) || busy === p.proposal_id}
                   onClick={() => onDecide(p.proposal_id, 'APPROVE')}>
                   승인
                 </button>
-                <button disabled={!canAct || busy === p.proposal_id} onClick={() => onDecide(p.proposal_id, 'REJECT')}>
+                <button disabled={!mayDecide(p) || busy === p.proposal_id} onClick={() => onDecide(p.proposal_id, 'REJECT')}>
                   반려
                 </button>
               </div>

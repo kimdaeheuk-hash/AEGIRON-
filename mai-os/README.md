@@ -55,6 +55,7 @@ node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테�
 | `GET /api/seabed` | 열람 | 해저 지형 격자 (3D용) |
 | `POST /api/proposals/{id}/decision` | 운용자 이상 | `{decision: APPROVE\|REJECT, seen_state_ref}`. 위험도별 결정 권한은 명령 게이트가 다시 검사한다 (409) |
 | `POST /api/assets/{id}/reassign` | 운용자 이상 | 해당 기체의 남은 측선을 다른 기체에 넘기는 제안 만들기 |
+| `POST /api/assets/{id}/order` | 운용자 이상 | `{type: HOLD\|RETURN_HOME}`. 정지는 바로 나가고, 귀환은 감독자 승인(L3)을 기다린다 |
 | `POST /api/plan/propose` | 운용자 이상 | 초기 배정이 반려되거나 만료됐을 때 배정 안 된 측선을 다시 제안 |
 | `POST /api/sim/control` | 운용자 이상 | `{speed, paused}` |
 | `WS /ws` | 열람 | 약 5 Hz로 `state` 전송 |
@@ -116,6 +117,8 @@ python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
 - 기체가 받지 못한 측선(FAILED, EXPIRED)은 "담당 없음"이 되고 다시 제안된다. 승인 없이는 다시 나가지 않는다.
 - **운용자의 정지(`HOLD`, `RETURN_HOME`)는 유지된다.** 그 뒤에 계획이 바뀌면 업로드만 하고 출발하지 않는다.
   조종기나 지상국에서 AUTO로 바꾸면 풀린다. 측선 취소 때문에 멈춰 있던 기체가 출발하는 일도 없다.
+- 정지·귀환은 대기 중인 다른 명령보다 먼저 나간다. 새로 내리면 아직 전달되지 않은 이전 정지·귀환은 취소된다.
+  콘솔에는 아직 재개 명령이 없다.
 - 같은 시스템 번호를 쓰는 짐벌, 보조 컴퓨터의 메시지는 무시한다 (`component_id`의 자동조종장치만 듣는다).
 - **시동·AUTO 전환은 자동으로 하지 않는다.** 기체 설정에 `auto_start: true`를 줘야 업로드 직후 시동을 걸고 AUTO로 바꾼다.
 - ArduPilot의 사전 점검(pre-arm)이 시동을 거부하면 이벤트 목록에 기체가 준 사유가 보인다

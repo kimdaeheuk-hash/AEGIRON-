@@ -74,9 +74,13 @@ def test_command_for_out_of_range_vehicle_waits_for_next_contact() -> None:
 def test_expired_commands_are_never_delivered() -> None:
     ad, core, plan = start()
     p = core.command("AUV-4", "RETURN_HOME", {}, "L3")
-    run_core(core, ad, core.params.command_ttl_s + 10)  # nobody approves in time
     core.decide(p.proposal_id, "boss", "supervisor", "APPROVE")
+    auv = ad.world.vehicles["AUV-4"]
+    auv.failed = True  # silent for longer than the command is good for
+    run_core(core, ad, core.params.command_ttl_s + 10)
+    auv.failed = False
     run_core(core, ad, ad.world.t + 30)
+    assert core.engine.tracks["AUV-4"].freshness == "LIVE"  # heard again, and still not sent
     (cmd,) = p.commands
     assert core.gate.commands[cmd.command_id].delivery == "EXPIRED"
     assert ad.world.vehicles["AUV-4"].mode != "HOME"

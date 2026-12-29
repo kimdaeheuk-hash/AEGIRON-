@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from maios.command.policy import can_decide
+from maios.command.policy import ORDER_RISK, can_decide
 from maios.integration import CommandLink
 from maios.schema import events as ev
 from maios.schema.models import Approval, Command, Proposal, RiskLevel, Role
@@ -24,6 +24,7 @@ NEEDS_APPROVAL: frozenset[RiskLevel] = frozenset({"L2", "L3"})
 
 
 NOT_REACHED = "유효 시간 안에 기체에 전달하지 못함"
+REPLACED = "더 새로운 정지·귀환 명령으로 대체됨"
 
 
 class DecisionError(PermissionError):
@@ -40,9 +41,9 @@ class CommandGate:
     _undelivered: list[Command] = field(default_factory=list)  # EXPIRED/FAILED, not yet taken
 
     # --- proposals -----------------------------------------------------------
-    def propose(self, p: Proposal) -> Proposal:
+    def propose(self, p: Proposal, actor: str = "system") -> Proposal:
         self.proposals[p.proposal_id] = p
-        self.emit(ev.PROPOSAL_CREATED, "system", p.model_dump(mode="json"))
+        self.emit(ev.PROPOSAL_CREATED, actor, p.model_dump(mode="json"))
         if p.risk_level not in NEEDS_APPROVAL:
             # low risk: released at once and closed, so it can never be approved or expired later
             p = p.model_copy(update={"status": "APPROVED", "reason": f"{p.reason} · 자동 허용"})
@@ -52,8 +53,16 @@ class CommandGate:
         return p
 
     def decide(
-        self, proposal_id: uuid.UUID, user: str, role: Role, decision: str, seen_state_ref: int
+        self,
+        proposal_id: uuid.UUID,
+        user: str,
+        role: Role,
+        decision: str,
+        seen_state_ref: int,
+        waited_s: float = 0.0,
     ) -> Approval:
+        """waited_s: how long the proposal was open. The commands' time to live starts at the
+        approval, or a late approval would release commands that have already expired."""
         p = self.proposals.get(proposal_id)
         if p is None:
             raise DecisionError(f"unknown proposal {proposal_id}")
@@ -73,7 +82,7 @@ class CommandGate:
         status = "APPROVED" if decision == "APPROVE" else "REJECTED"
         self.proposals[proposal_id] = p.model_copy(update={"status": status})
         if status == "APPROVED":
-            self._release(p)
+            self._release(p, waited_s)
         return a
 
     def expire(self, proposal_id: uuid.UUID, reason: str) -> None:
@@ -84,10 +93,20 @@ class CommandGate:
         self.proposals[proposal_id] = p
         self.emit(ev.PROPOSAL_UPDATED, "system", p.model_dump(mode="json"))
 
-    def _release(self, p: Proposal) -> None:
+    def _release(self, p: Proposal, waited_s: float = 0.0) -> None:
         for c in p.commands:
+            if waited_s > 0:
+                c = c.model_copy(update={"expires_t": c.expires_t + waited_s})
             self.commands[c.command_id] = c
-            self.queues.setdefault(c.target, []).append(c)
+            q = self.queues.setdefault(c.target, [])
+            if c.type in ORDER_RISK:
+                # a stop goes first, and an older one that never went out must not follow it
+                for old in [x for x in q if x.type in ORDER_RISK]:
+                    self._set(old, "EXPIRED", REPLACED)
+                    q.remove(old)
+                q.insert(0, c)
+            else:
+                q.append(c)
             self.emit(ev.COMMAND_UPDATED, "system", c.model_dump(mode="json"))
 
     # --- delivery ------------------------------------------------------------
@@ -150,6 +169,13 @@ class CommandGate:
             q = self.queues.get(c.target, [])
             self.queues[c.target] = [x for x in q if x.command_id != command_id]
         return True
+
+    def last_order(self, target: str) -> Command | None:
+        """The latest HOLD or RETURN_HOME released to this vehicle."""
+        for c in reversed(self.commands.values()):
+            if c.target == target and c.type in ORDER_RISK:
+                return c
+        return None
 
     def take_undelivered(self) -> list[Command]:
         """Commands that ended EXPIRED or FAILED since the last call."""

@@ -51,6 +51,10 @@ class DecisionBody(BaseModel):
     )
 
 
+class OrderBody(BaseModel):
+    type: Literal["HOLD", "RETURN_HOME"]
+
+
 class ControlBody(BaseModel):
     speed: float | None = Field(default=None, ge=0, le=200)
     paused: bool | None = None
@@ -212,6 +216,17 @@ def create_app(
             raise HTTPException(status_code=404, detail="unknown asset")
         pid = await rt.reassign_orphans(asset_id)
         return {"proposal_id": pid, "why_not": None if pid else rt.core.why_no_takeover(asset_id)}
+
+    @app.post("/api/assets/{asset_id}/order")
+    async def order(asset_id: str, body: OrderBody, rt: Rt, user: Operator) -> dict[str, str]:
+        """Stop a vehicle at once, or ask the supervisor to call it home."""
+        if asset_id not in rt.core.assets:
+            raise HTTPException(status_code=404, detail="unknown asset")
+        try:
+            p = await rt.order(asset_id, body.type, user.name)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"proposal_id": str(p.proposal_id), "status": p.status}
 
     @app.post("/api/plan/propose")
     async def propose_plan(rt: Rt, user: Operator) -> dict[str, str | None]:

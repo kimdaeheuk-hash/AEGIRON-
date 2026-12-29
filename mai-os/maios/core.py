@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from maios.command.gate import CommandGate
+from maios.command.policy import ORDER_RISK
 from maios.fleet.allocate import Candidate, lane_length, reassign
 from maios.integration import CommandLink
 from maios.mission.survey import lawnmower_lanes, split_contiguous
@@ -21,6 +22,7 @@ from maios.schema import events as ev
 from maios.schema.models import (
     Asset,
     Command,
+    CommandType,
     Event,
     Freshness,
     Observation,
@@ -186,7 +188,8 @@ class Core:
         ref = self.last_seq if seen_state_ref is None else seen_state_ref
         if not 0 <= ref <= self.last_seq:
             raise ValueError(f"seen_state_ref {ref} is outside the event log (0..{self.last_seq})")
-        self.gate.decide(proposal_id, user, role, decision, seen_state_ref=ref)
+        waited = self.t - self._proposal_born.get(proposal_id, self.t)
+        self.gate.decide(proposal_id, user, role, decision, seen_state_ref=ref, waited_s=waited)
         for lost, pid in list(self._orphan_proposal.items()):
             if pid == proposal_id:
                 del self._orphan_proposal[lost]
@@ -218,7 +221,25 @@ class Core:
             return "OPEN"
         return "NO_CANDIDATE" if asset_id in self._awaiting_candidates else "NO_LANES"
 
-    def command(self, target: str, type: str, params: dict[str, Any], risk: str) -> Proposal:
+    def order(self, target: str, type: CommandType, user: str) -> Proposal:
+        """HOLD goes out at once; RETURN_HOME waits in the inbox for the supervisor."""
+        if self.assets[target].kind == "BUOY":
+            raise ValueError(f"{target} is moored: it cannot stop or return")
+        for p in self.gate.proposals.values():
+            if p.status == "OPEN" and [(c.target, c.type) for c in p.commands] == [(target, type)]:
+                return p  # already asked
+        reason = {"HOLD": f"{target} 정지 명령", "RETURN_HOME": f"{target} 귀환 요청"}[type]
+        return self.command(target, type, {}, ORDER_RISK[type], reason=reason, actor=user)
+
+    def command(
+        self,
+        target: str,
+        type: str,
+        params: dict[str, Any],
+        risk: str,
+        reason: str | None = None,
+        actor: str = "system",
+    ) -> Proposal:
         """Operator-initiated command, wrapped in a proposal so it goes through the gate."""
         cmd = Command(
             command_id=self._id(),
@@ -229,12 +250,12 @@ class Core:
         )
         p = Proposal(
             proposal_id=self._id(),
-            reason=f"운용자 명령: {type} → {target}",
+            reason=reason or f"운용자 명령: {type} → {target}",
             risk_level=risk,
             commands=[cmd],
         )
         self._proposal_born[p.proposal_id] = self.t
-        return self.gate.propose(p)
+        return self.gate.propose(p, actor)
 
     # --- loop -------------------------------------------------------------------------
     def ingest(self, o: Observation) -> None:
