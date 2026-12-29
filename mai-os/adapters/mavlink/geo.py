@@ -21,3 +21,7 @@ class LocalFrame:
 
     def to_geo(self, e: float, n: float) -> tuple[float, float]:
         return (self.lat0 + n / self._k_n, self.lon0 + e / self._k_e)
+
+    def distance_m(self, a: tuple[float, float], b: tuple[float, float]) -> float:
+        """Between two (lat, lon) points."""
+        return math.dist(self.to_enu(*a), self.to_enu(*b))

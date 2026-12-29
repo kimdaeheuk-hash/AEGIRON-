@@ -17,7 +17,7 @@ from typing import Any
 from adapters.mavlink.geo import LocalFrame
 
 ROVER_MODES = {"MANUAL": 0, "HOLD": 4, "AUTO": 10, "RTL": 11}
-SUB_MODES = {"MANUAL": 19, "POSHOLD": 16, "AUTO": 3, "GUIDED": 4}  # ArduSub has no HOLD and no RTL
+SUB_MODES = {"MANUAL": 19, "POSHOLD": 16, "AUTO": 3}  # ArduSub has no HOLD and no RTL
 MAV_TYPE_ROVER, MAV_TYPE_SUB = 10, 12
 
 
@@ -47,9 +47,8 @@ class FakeMavVehicle:
         self.heading_deg = 0.0
         self.u = 0.0
         self.home = start_enu
-        self.goto: tuple[float, float, float] | None = None  # the GUIDED target
-        self.gotos: list[tuple[float, float, float]] = []
-        self.reject_goto = False
+        self.fs_gcs = 2  # like ArduSub: disarm when the ground station is lost
+        self.track: list[tuple[float, float, float]] = []
         self.mode = "HOLD"
         self.armed = False
         self.alive = True
@@ -110,7 +109,7 @@ class FakeMavVehicle:
     def _telemetry(self) -> None:
         lat, lon = self.frame.to_geo(self.e, self.n)
         hdg = round(self.heading_deg * 100) % 36000
-        moving = self.armed and self.mode in ("AUTO", "RTL", "GUIDED")
+        moving = self.armed and self.mode in ("AUTO", "RTL")
         self.conn.mav.global_position_int_send(
             int(time.monotonic() * 1000) & 0xFFFFFFFF, round(lat * 1e7), round(lon * 1e7),
             0, round(self.u * 1000), 0, 0, 0, hdg,
@@ -129,14 +128,21 @@ class FakeMavVehicle:
         self.u += (u - self.u) * k
 
     def _fly(self, dt: float) -> None:
+        if not self.armed and not self.is_sub:  # like ArduRover: home drifts along
+            self.home = (self.e, self.n)
         if self.armed and self.mode == "RTL":
             self._toward(*self.home, 0.0, self.speed_mps * dt)
-        if self.armed and self.mode == "GUIDED" and self.goto is not None:
-            self._toward(*self.goto, self.speed_mps * dt)
         if not (self.armed and self.mode == "AUTO") or self._target_seq >= len(self.mission):
             return
-        _, _, lat_e7, lon_e7, _ = self.mission[self._target_seq]
+        _, command, lat_e7, lon_e7, alt = self.mission[self._target_seq]
         te, tn = self.frame.to_enu(lat_e7 / 1e7, lon_e7 / 1e7)
+        if self.is_sub:
+            self.track.append((self.e, self.n, self.u))
+            self._toward(te, tn, alt, self.speed_mps * dt)
+            if command == self.mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM:
+                return
+            if abs(alt - self.u) > 0.5:
+                return
         d = math.hypot(te - self.e, tn - self.n)
         step = self.speed_mps * dt
         if d <= max(step, 0.5):
@@ -210,15 +216,19 @@ class FakeMavVehicle:
 
     def _on_command_int(self, msg: Any) -> None:
         m = self.mavutil.mavlink
-        ok = msg.command == m.MAV_CMD_DO_REPOSITION and self.mode == "GUIDED"
-        if ok and not self.reject_goto:
-            self.goto = (*self.frame.to_enu(msg.x / 1e7, msg.y / 1e7), float(msg.z))
-            self.gotos.append(self.goto)
-        else:
-            ok = False
+        ok = msg.command == m.MAV_CMD_DO_SET_HOME
+        if ok:
+            self.home = self.frame.to_enu(msg.x / 1e7, msg.y / 1e7)
         self.conn.mav.command_ack_send(
-            msg.command, m.MAV_RESULT_ACCEPTED if ok else m.MAV_RESULT_FAILED
+            msg.command, m.MAV_RESULT_ACCEPTED if ok else m.MAV_RESULT_UNSUPPORTED
         )
+
+    def _on_param_request_read(self, msg: Any) -> None:
+        self.conn.mav.param_value_send(b"FS_GCS_ENABLE", float(self.fs_gcs), 2, 1, 0)
+
+    def _on_param_set(self, msg: Any) -> None:
+        self.fs_gcs = int(msg.param_value)
+        self._on_param_request_read(msg)
 
     def _on_command_long(self, msg: Any) -> None:
         m = self.mavutil.mavlink
@@ -226,7 +236,7 @@ class FakeMavVehicle:
         if msg.command == m.MAV_CMD_DO_SET_MODE:
             names = {v: k for k, v in self._modes().items()}
             if int(msg.param2) in names:
-                self.mode, self.goto = names[int(msg.param2)], None
+                self.mode = names[int(msg.param2)]
                 self._heartbeat()  # like ArduPilot: announce a mode change at once
                 if self.is_sub and self.mode == "AUTO" and not self.armed:
                     self._skip_through()
@@ -243,6 +253,8 @@ class FakeMavVehicle:
                 self.conn.mav.statustext_send(m.MAV_SEVERITY_CRITICAL, b"PreArm: fake check failed")
             else:
                 self.armed = msg.param1 >= 0.5
+                if self.armed:  # like ArduPilot: here is home now
+                    self.home = (self.e, self.n)
                 self._heartbeat()
         else:
             result = m.MAV_RESULT_UNSUPPORTED

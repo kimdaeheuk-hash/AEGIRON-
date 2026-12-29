@@ -36,6 +36,9 @@ from maios.state.params import Coverage, StateParams
 Sink = Callable[[Event], None]
 
 
+SEABED_CLEARANCE_M = 2.0  # a returning sub stays at least this far above the charted seabed
+
+
 @dataclass(frozen=True)
 class CoreParams:
     command_ttl_s: float = 600.0
@@ -61,6 +64,8 @@ class Core:
         self.tasks: dict[str, Task] = {}
         self._orphan_proposal: dict[str, uuid.UUID] = {}  # lost asset -> open proposal
         self._awaiting_candidates: set[str] = set()  # lost assets whose lanes found no taker
+        self.return_depth_m: dict[str, float] = {}  # per sub, from its configuration
+        self.seabed_m: Callable[[float, float], float] | None = None  # water depth at (e, n)
         self._undelivered: set[str] = set()  # orphaned lanes their assignee never received
         self._surveyors: dict[str, list[str]] = {}  # mission -> vehicles that survey it
         self._proposal_tasks: dict[uuid.UUID, dict[str, list[Task]]] = {}
@@ -224,25 +229,74 @@ class Core:
             return "OPEN"
         return "NO_CANDIDATE" if asset_id in self._awaiting_candidates else "NO_LANES"
 
-    def order(self, target: str, type: CommandType, user: str) -> Proposal:
+    def order(
+        self, target: str, type: CommandType, user: str, depth_m: float | None = None
+    ) -> Proposal:
         """HOLD goes out at once; RETURN_HOME (supervisor) and RESUME wait in the inbox."""
         if self.assets[target].kind == "BUOY":
             raise ValueError(f"{target} is moored: it cannot stop or return")
         if type == "RESUME" and not self.is_stopped(target):
             raise ValueError(f"{target} is not stopped")
+        arm = type != "HOLD" and self.is_disarmed(target)
+        again: uuid.UUID | None = None
         for p in self.gate.proposals.values():
             if p.status == "OPEN" and [(c.target, c.type) for c in p.commands] == [(target, type)]:
-                return p  # already asked
+                was = p.commands[0].params
+                if depth_m in (None, was.get("depth_m")) and (not arm or was.get("arm")):
+                    return p  # already asked
+                again = p.proposal_id  # at another depth, or it has been disarmed since
+                depth_m = was.get("depth_m") if depth_m is None else depth_m
+        params: dict[str, Any] = {}
+        if type == "RETURN_HOME" and self.assets[target].kind in ("AUV", "ROV"):
+            params["depth_m"] = self._checked_return_depth(target, depth_m)
+        if again is not None:
+            self.gate.expire(again, "내용을 바꿔 다시 요청")
+        what = {"HOLD": "정지 명령", "RETURN_HOME": "귀환 요청", "RESUME": "임무 재개 요청"}[type]
+        risk = ORDER_RISK[type]
         if type == "HOLD":
             self._drop_open_resume(target)
-        what = {"HOLD": "정지 명령", "RETURN_HOME": "귀환 요청", "RESUME": "임무 재개 요청"}[type]
-        return self.command(
-            target, type, {}, ORDER_RISK[type], reason=f"{target} {what}", actor=user
+        elif arm:
+            # propellers may start next to people: the approval says so, and it is a supervisor's
+            params["arm"], risk = True, "L3"
+            what = f"시동을 걸고 {what}"
+        if "depth_m" in params:
+            what = f"{what} · 수심 {params['depth_m']:g} m로 이동"
+        return self.command(target, type, params, risk, reason=f"{target} {what}", actor=user)
+
+    def _checked_return_depth(self, target: str, depth_m: float | None) -> float:
+        """Too shallow meets ships, too deep meets the seabed, and only people on site know the
+        traffic: so there is no silent default."""
+        d = self.return_depth_m.get(target) if depth_m is None else depth_m
+        if d is None:
+            raise ValueError(f"{target}: 귀환 수심을 정해야 합니다")
+        if (bottom := self._shallowest_on_way_home(target)) is not None:
+            limit = bottom - SEABED_CLEARANCE_M
+            if d > limit:
+                raise ValueError(
+                    f"{target}: 귀환 경로의 가장 얕은 곳이 {bottom:.0f} m입니다. "
+                    f"{max(limit, 0.0):.0f} m보다 얕게 정하세요"
+                )
+        return d
+
+    def _shallowest_on_way_home(self, target: str) -> float | None:
+        dr = self.engine.tracks[target].dr
+        if self.seabed_m is None or dr.fix is None or dr.home is None:
+            return None
+        (e0, n0, _), (e1, n1) = dr.fix, dr.home
+        steps = max(1, math.ceil(math.hypot(e1 - e0, n1 - n0) / 10.0))
+        return min(
+            self.seabed_m(e0 + (e1 - e0) * i / steps, n0 + (n1 - n0) * i / steps)
+            for i in range(steps + 1)
         )
+
+    def is_disarmed(self, asset_id: str) -> bool:
+        """Only when the vehicle says so; not every vehicle reports it."""
+        progress = self.engine.tracks[asset_id].last_values.get("task_progress", {})
+        return progress.get("armed") == 0.0
 
     def is_stopped(self, asset_id: str) -> bool:
         """Does an operator's stop stand, or does the vehicle say that it holds?"""
-        if self.engine.tracks[asset_id].dr.state == "HOLD":
+        if self.engine.tracks[asset_id].dr.state == "HOLD" or self.is_disarmed(asset_id):
             return True
         last = self.gate.last_order(asset_id, in_force=True)
         return last is not None and last.type in STOPS

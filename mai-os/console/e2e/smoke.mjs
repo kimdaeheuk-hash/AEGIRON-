@@ -55,6 +55,12 @@ await page.getByText('제안 승인').first().waitFor({timeout: 10000});
 await page.locator('.unit', {hasText: 'AUV-2'}).click();
 await page.locator('.assetp h2', {hasText: 'AUV-2'}).waitFor();
 
+// a submarine's way home: the operator sets the depth, and the approver sees it
+await page.locator('.orders').getByRole('button', {name: '귀환', exact: true}).click();
+await page.getByLabel('귀환 수심').fill('7');
+await page.getByRole('button', {name: '귀환 요청', exact: true}).click();
+await page.locator('.prop', {hasText: '수심 7 m'}).waitFor({timeout: 10000});
+
 await browser.close();
 if (errors.length) fail(`browser errors: ${errors.join(' | ')}`);
 console.log('smoke ok');

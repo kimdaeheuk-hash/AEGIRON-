@@ -99,11 +99,11 @@ export default function Console() {
   const [orderBusy, setOrderBusy] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
   const order = useCallback(
-    async (assetId: string, type: OrderType) => {
+    async (assetId: string, type: OrderType, depthM?: number) => {
       setOrderBusy(`${type}:${assetId}`);
       setOrderError(null);
       try {
-        await api(token, `/api/assets/${encodeURIComponent(assetId)}/order`, {method: 'POST', body: {type}});
+        await api(token, `/api/assets/${encodeURIComponent(assetId)}/order`, {method: 'POST', body: {type, depth_m: depthM}});
       } catch (e) {
         // a stop that did not go out must be impossible to miss
         const why = e instanceof ApiError ? e.message : '서버에 연결할 수 없습니다';
@@ -173,7 +173,7 @@ export default function Console() {
         proposals={snap?.proposals ?? []}
         orderBusy={orderBusy}
         orderError={orderError}
-        onOrder={(id, t) => void order(id, t)}
+        onOrder={(id, t, d) => void order(id, t, d)}
         color={(asset && colors.get(asset.asset_id)) || '#9fe9ff'}
         role={role}
         busy={busy?.startsWith('reassign:') ?? false}

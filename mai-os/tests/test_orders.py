@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -118,7 +119,7 @@ def test_the_newest_stop_order_replaces_an_undelivered_one() -> None:
     link = Link("UNREACHABLE")
     core = small_core(link, ("A", "AUV"))
     core.order("A", "HOLD", "op1")
-    p = core.order("A", "RETURN_HOME", "op1")
+    p = core.order("A", "RETURN_HOME", "op1", 5.0)
     core.decide(p.proposal_id, "boss", "supervisor", "APPROVE")
     link.status = "SENT"
     heard(core, 1.0, "A")
@@ -198,6 +199,59 @@ def test_a_refused_resume_leaves_the_vehicle_stopped_and_can_be_asked_again() ->
     assert core.order("A", "RESUME", "op1").status == "OPEN"
 
 
+def test_the_return_depth_is_chosen_shown_and_checked(client: TestClient) -> None:
+    start_mission(client)
+
+    def ask(depth: float) -> Any:
+        body = {"type": "RETURN_HOME", "depth_m": depth}
+        return client.post("/api/assets/AUV-1/order", json=body, headers=OP)
+
+    deep = ask(500)
+    assert deep.status_code == 409 and "가장 얕은 곳" in deep.json()["detail"]
+    assert ask(-1).status_code == 422
+    first = ask(5).json()["proposal_id"]
+    second = ask(7).json()["proposal_id"]
+    props = {p["proposal_id"]: p for p in client.get("/api/state", headers=OP).json()["proposals"]}
+    assert props[first]["status"] == "EXPIRED"  # only one of the two can be approved
+    assert "수심 7 m" in props[second]["reason"]
+    decide(client, second, BOSS)
+    advance(client, 60)
+    v = client.app.state.rt.adapter.world.vehicles["AUV-1"]  # type: ignore[attr-defined]
+    assert v.mode == "HOME" and v.u == -7.0
+
+
+def test_without_a_configured_depth_the_operator_must_give_one() -> None:
+    core = small_core(Link(), ("A", "AUV"), ("U", "USV"))
+    with pytest.raises(ValueError, match="귀환 수심"):
+        core.order("A", "RETURN_HOME", "op1")
+    assert core.order("A", "RETURN_HOME", "op1", 6.0).commands[0].params == {"depth_m": 6.0}
+    assert core.order("U", "RETURN_HOME", "op1").commands[0].params == {}
+
+
+@pytest.mark.parametrize("type_", ["RESUME", "RETURN_HOME"])
+def test_starting_the_motors_is_written_in_the_request_and_needs_the_supervisor(
+    type_: Any,
+) -> None:
+    core = small_core(Link(), ("U", "USV"))
+    heard(core, 1.0, "U", state="IDLE", armed=0.0)
+    p = core.order("U", type_, "op1")
+    assert p.risk_level == "L3" and "시동을 걸고" in p.reason
+    assert p.commands[0].params["arm"] is True
+    with pytest.raises(PermissionError):
+        core.decide(p.proposal_id, "op1", "operator", "APPROVE")
+
+
+def test_a_request_made_before_the_motors_stopped_is_asked_again_with_the_start() -> None:
+    core = small_core(Link(), ("A", "AUV"))
+    heard(core, 1.0, "A", state="ACTIVE", armed=1.0)
+    old = core.order("A", "RETURN_HOME", "op1", 6.0)
+    assert core.order("A", "RETURN_HOME", "op1").proposal_id == old.proposal_id
+    heard(core, 2.0, "A", state="IDLE", armed=0.0)
+    new = core.order("A", "RETURN_HOME", "op1")
+    assert new.commands[0].params == {"depth_m": 6.0, "arm": True}
+    assert core.gate.proposals[old.proposal_id].status == "EXPIRED"
+
+
 # --- MAVLink ---------------------------------------------------------------------------------
 async def test_a_stop_that_arrives_during_an_upload_prevents_the_start() -> None:
     r = Rig(auto_start=True, speed=2.0)
@@ -251,46 +305,139 @@ def state(r: Rig) -> str:
 LANE = [[0.0, -100.0], [0.0, 0.0]]
 
 
-async def test_a_sub_comes_home_straight_up_first_then_level() -> None:
-    async with running(Rig(auto_start=True, speed=20.0, **SUB)) as r:
-        await give(r, "ASSIGN_TASK", task_id="L1", lane=[[60.0, -120.0], [200.0, -120.0]])
-        await eventually(lambda: r.vehicle.e > 5)
-        r.vehicle.u = -15.0
-        await eventually(lambda: r.adapter.links["USV-1"].tel.rel_alt_m < -14)
-        assert "result" not in await give(r, "RETURN_HOME")
-        assert state(r) == "HOME"
+@contextlib.asynccontextmanager
+async def diving_sub(**flags: Any) -> AsyncIterator[Rig]:
+    """A sub on its lane, 10 m deep and some way off its home."""
+    r = Rig(auto_start=True, speed=20.0, **SUB, **flags)
+    r.adapter.vehicles["USV-1"] = dataclasses.replace(r.cfg, alt_m=-10.0)
+    async with running(r):
+        await give(r, "ASSIGN_TASK", task_id="L1", lane=[[30.0, -120.0], [900.0, -120.0]])
+        await eventually(lambda: r.adapter.links["USV-1"].tel.rel_alt_m < -9 and r.vehicle.e > 40)
+        yield r
+
+
+async def test_a_sub_goes_to_the_ordered_depth_first_then_home_and_needs_no_link() -> None:
+    async with diving_sub() as r:
+        r.vehicle.track.clear()
+        assert "result" not in await give(r, "RETURN_HOME", depth_m=4)
+        assert state(r) == "HOME" and r.vehicle.missions_received == 2  # both legs are on board
+        x = r.vehicle.e
+        await r.adapter.close()  # nobody talks to it any more
+        await eventually(lambda: abs(r.vehicle.e) < 0.5)
+        assert r.vehicle.u == pytest.approx(-4.0, abs=0.1) and r.vehicle.armed
+        assert x > 30
+        rising = [e for e, _, u in r.vehicle.track if -9.5 < u < -4.6]
+        assert len(rising) >= 3 and max(rising) - min(rising) < 3.0  # straight up, not slanted
+
+
+async def test_the_arrival_shows_and_a_resume_loads_the_lanes_again() -> None:
+    async with diving_sub() as r:
+        await give(r, "RETURN_HOME", depth_m=4)
         await eventually(lambda: state(r) == "RETURNED")
-        up, home = r.vehicle.gotos
-        assert up[0] > 5 and up[2] == pytest.approx(-1.0)  # where it was, not on the way home
-        assert home == pytest.approx((0.0, -120.0, -1.0), abs=0.6)
-        assert r.vehicle.armed and r.vehicle.mode == "GUIDED"  # it keeps its place
+        assert not any(o.value["done"] for o in r.kinds("task_progress"))
+        await give(r, "ASSIGN_TASK", task_id="L2", lane=LANE)  # kept until it resumes
+        assert state(r) == "RETURNED" and len(r.vehicle.mission) == 3
+        assert "result" not in await give(r, "RESUME")
+        assert len(r.vehicle.mission) == 1 + 4 and r.vehicle.mode == "AUTO"
+        assert r.vehicle._target_seq == 1 and state(r) == "ACTIVE"
 
 
 async def test_a_stop_on_the_way_home_ends_the_return() -> None:
-    async with running(Rig(auto_start=True, speed=5.0, **SUB)) as r:
-        await give(r, "ASSIGN_TASK", task_id="L1", lane=[[60.0, -120.0], [200.0, -120.0]])
-        await eventually(lambda: r.vehicle.e > 3)
-        r.vehicle.u = -15.0
-        await eventually(lambda: r.adapter.links["USV-1"].tel.rel_alt_m < -10)
-        await give(r, "RETURN_HOME")
+    async with diving_sub() as r:
+        r.vehicle.speed_mps = 2.0
+        await give(r, "RETURN_HOME", depth_m=4)
         await give(r, "HOLD")
-        await asyncio.sleep(1.0)
-        assert r.vehicle.mode == "POSHOLD" and state(r) == "HOLD" and len(r.vehicle.gotos) == 1
+        at = (r.vehicle.e, r.vehicle.u)
+        await asyncio.sleep(0.5)
+        assert r.vehicle.mode == "POSHOLD" and state(r) == "HOLD"
+        assert (r.vehicle.e, r.vehicle.u) == at
 
 
-async def test_a_sub_that_cannot_be_guided_holds_and_says_so() -> None:
-    async with running(Rig(auto_start=True, reject_goto=True, **SUB)) as r:
-        await give(r, "ASSIGN_TASK", task_id="L1", lane=LANE)
-        await eventually(lambda: state(r) == "ACTIVE")
-        v = await give(r, "RETURN_HOME")
+async def test_a_sub_that_refuses_the_way_home_holds_and_says_so() -> None:
+    async with diving_sub() as r:
+        r.vehicle.reject_missions = True
+        v = await give(r, "RETURN_HOME", depth_m=4)
         assert v["result"] == "FAILED" and "it holds" in v["reason"]
         assert r.vehicle.mode == "POSHOLD"
+        r.vehicle.reject_missions = False
+        assert "result" not in await give(r, "RESUME")
 
 
-async def test_a_disarmed_sub_cannot_return() -> None:
-    async with running(Rig(**SUB)) as r:
+async def test_no_sub_is_sent_home_without_a_depth() -> None:
+    async with diving_sub() as r:
+        assert "no depth" in (await give(r, "RETURN_HOME"))["reason"]
+        assert r.vehicle.mode == "AUTO"
+
+
+async def test_an_approved_start_of_the_motors() -> None:
+    async with running(Rig()) as r:
+        await give(r, "ASSIGN_TASK", task_id="L1", lane=LANE)
         v = await give(r, "RETURN_HOME")
-        assert v["result"] == "FAILED" and "disarmed" in v["reason"]
+        assert "disarmed" in v["reason"] and not r.vehicle.armed
+        r.vehicle.reject_arm = True
+        assert "fake check failed" in (await give(r, "RESUME", arm=True))["reason"]
+        r.vehicle.reject_arm = False
+        assert "result" not in await give(r, "RESUME", arm=True)
+        assert r.vehicle.armed and r.vehicle.mode == "AUTO"
+
+
+@pytest.mark.parametrize("is_sub", [False, True])
+async def test_a_vehicle_armed_again_at_sea_still_comes_back_to_its_launch_site(
+    is_sub: bool,
+) -> None:
+    r = Rig(auto_start=True, speed=20.0, **(SUB if is_sub else {}))
+    launch = (0.0, -120.0)
+    async with running(r):
+        tel = r.adapter.links["USV-1"].tel
+        await give(r, "ASSIGN_TASK", task_id="L1", lane=[[30.0, -120.0], [900.0, -120.0]])
+        for order in ("RESUME", "RETURN_HOME"):
+            await eventually(lambda: r.vehicle.e > 40 and tel.launch is not None)
+            r.vehicle.armed = False
+            await eventually(lambda: not tel.armed)
+            assert state(r) == "IDLE"
+            assert "result" not in await give(r, order, arm=True, depth_m=4)
+            assert r.vehicle.home == pytest.approx(launch, abs=0.1)
+        await eventually(lambda: state(r) == "RETURNED")
+        assert abs(r.vehicle.e) < 5.5
+
+
+async def test_no_vehicle_is_armed_for_a_return_to_an_unknown_place() -> None:
+    async with running(Rig()) as r:  # never seen armed: its home is where it floats now
+        v = await give(r, "RETURN_HOME", arm=True)
+        assert "not known where" in v["reason"] and not r.vehicle.armed
+
+
+async def test_a_launch_by_the_crew_replaces_the_old_launch_site() -> None:
+    async with running(Rig()) as r:
+        tel = r.adapter.links["USV-1"].tel
+        for place in ((0.0, -120.0), (500.0, 30.0)):
+            r.vehicle.e, r.vehicle.n = place
+            await asyncio.sleep(0.2)
+            r.vehicle.armed = True
+            await eventually(lambda: tel.armed and tel.launch is not None)
+            assert r.adapter.links["USV-1"].frame.to_enu(*tel.launch[:2]) == pytest.approx(
+                place, abs=0.1
+            )
+            r.vehicle.armed = False
+            await eventually(lambda: not tel.armed)
+
+
+@pytest.mark.parametrize("keep_going", [False, True])
+async def test_a_sub_that_would_drift_off_without_a_link(keep_going: bool) -> None:
+    r = Rig(**SUB)
+    r.adapter.vehicles["USV-1"] = dataclasses.replace(r.cfg, keep_going_without_link=keep_going)
+    async with running(r):
+        if keep_going:
+            await eventually(lambda: r.vehicle.fs_gcs == 1)
+            await asyncio.sleep(1.2)
+            assert r.adapter.drain_problems() == []
+        else:
+            told: list[tuple[str, str]] = []
+            await eventually(lambda: bool(told.extend(r.adapter.drain_problems()) or told))
+            await asyncio.sleep(1.2)
+            told += r.adapter.drain_problems()
+            assert len(told) == 1 and "FS_GCS_ENABLE=2" in told[0][1]
+            assert r.vehicle.fs_gcs == 2  # its settings are not changed unasked
 
 
 async def test_resume_goes_on_after_a_stop_but_restarts_the_lane_after_a_return() -> None:

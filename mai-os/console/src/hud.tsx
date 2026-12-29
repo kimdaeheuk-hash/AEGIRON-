@@ -1,5 +1,6 @@
 // HUD panels. Pure presentation: every number comes from the API snapshot.
 
+import {useState} from 'react';
 import type {CSSProperties, ReactNode} from 'react';
 import type {AssetRow, EventRow, OrderType, ProposalRow, Role, Snapshot, TaskRow, TaskStatus} from './api';
 import {PROJECT} from './project';
@@ -130,19 +131,22 @@ function orderStatus(a: AssetRow, asked: OrderType | null): {text: string; tone:
     if (o.delivery === 'FAILED') return {text: `${name} 명령을 기체가 거부함: ${o.detail}`, tone: 'bad'};
     if (o.delivery === 'EXPIRED') return {text: `${name} 명령 만료: ${o.detail}`, tone: 'bad'};
   }
+  if (a.disarmed) return {text: '시동 꺼짐 · 재개나 귀환은 감독자가 승인하면 시동을 걸고 출발', tone: 'warn'};
   if (a.state === 'HOLD') return {text: '정지 중 · 임무 재개를 누르고 승인하면 다시 출발', tone: 'ok'};
   if (a.state === 'HOME') return {text: '귀환 중', tone: 'ok'};
   if (a.state === 'RETURNED') return {text: '귀환 완료 · 출발점에서 대기 중', tone: 'ok'};
   return null;
 }
 
-function Orders(props: {asset: AssetRow; proposals: ProposalRow[]; role: Role; busy: string | null; onOrder: (id: string, t: OrderType) => void}) {
+function Orders(props: {asset: AssetRow; proposals: ProposalRow[]; role: Role; busy: string | null; onOrder: (id: string, t: OrderType, depthM?: number) => void}) {
   const {asset: a, proposals, role, busy, onOrder} = props;
+  const [depth, setDepth] = useState<string | null>(null); // open while the operator sets the depth
   if (a.kind === 'BUOY') return null; // moored
   const isOpen = (type: OrderType) =>
     proposals.some((p) => p.status === 'OPEN' && p.commands?.some((c) => c.target === a.asset_id && c.type === type));
   const returnAsked = isOpen('RETURN_HOME');
   const resumeAsked = isOpen('RESUME');
+  const isSub = a.kind === 'AUV' || a.kind === 'ROV';
   const st = orderStatus(a, returnAsked ? 'RETURN_HOME' : resumeAsked ? 'RESUME' : null);
   const off = (type: OrderType) => role === 'viewer' || busy === `${type}:${a.asset_id}`;
   return (
@@ -153,9 +157,35 @@ function Orders(props: {asset: AssetRow; proposals: ProposalRow[]; role: Role; b
       <button disabled={off('RESUME') || !a.stopped || resumeAsked} onClick={() => onOrder(a.asset_id, 'RESUME')}>
         임무 재개
       </button>
-      <button disabled={off('RETURN_HOME') || returnAsked} onClick={() => onOrder(a.asset_id, 'RETURN_HOME')}>
+      <button
+        disabled={off('RETURN_HOME') || returnAsked}
+        aria-expanded={isSub ? depth !== null : undefined}
+        onClick={() => {
+          if (!isSub) onOrder(a.asset_id, 'RETURN_HOME');
+          else setDepth(depth === null ? String(a.return_depth_m ?? '') : null);
+        }}
+      >
         귀환
       </button>
+      {depth !== null && !returnAsked ? (
+        <form
+          className="depth"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onOrder(a.asset_id, 'RETURN_HOME', Number(depth));
+            setDepth(null);
+          }}
+        >
+          <label>
+            귀환 수심
+            <input type="number" min="0" max="1000" step="0.5" required autoFocus value={depth} onChange={(e) => setDepth(e.target.value)} />m
+          </label>
+          <button className="pri" disabled={off('RETURN_HOME')}>
+            귀환 요청
+          </button>
+          <small>지나는 배의 밑바닥보다 깊고 해저보다 얕게. 이 수심으로 맞춘 뒤 출발점까지 갑니다.</small>
+        </form>
+      ) : null}
       {st ? (
         <p role="status" data-s={st.tone}>
           {st.text}
@@ -170,7 +200,7 @@ export function AssetPanel(props: {
   proposals: ProposalRow[];
   orderBusy: string | null;
   orderError: string | null;
-  onOrder: (id: string, t: OrderType) => void;
+  onOrder: (id: string, t: OrderType, depthM?: number) => void;
   color: string;
   role: Role;
   busy: boolean;
@@ -207,7 +237,7 @@ export function AssetPanel(props: {
         <span>{a.kind}</span>
         <span className="mono">{a.age_s == null ? '수신 없음' : `최종 수신 ${a.age_s.toFixed(0)}s 전`}</span>
       </div>
-      <Orders asset={a} proposals={props.proposals} role={role} busy={props.orderBusy} onOrder={props.onOrder} />
+      <Orders key={a.asset_id} asset={a} proposals={props.proposals} role={role} busy={props.orderBusy} onOrder={props.onOrder} />
       {props.orderError ? (
         <p className="err" role="alert">
           {props.orderError}

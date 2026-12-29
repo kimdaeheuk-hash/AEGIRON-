@@ -16,6 +16,9 @@ vehicles:
     connection: "udpin:0.0.0.0:14550"
     system_id: 1
     alt_m: 0
-    # return_alt_m: -1   # ArduSub only: it rises to this altitude first, then comes home
+    # Submarines (ArduSub) only:
+    # return_depth_m: 5              # suggested depth for the way home: below the keels of the ships
+    #                                # that pass here, above the seabed. Without it the operator is asked.
+    # keep_going_without_link: true  # sets FS_GCS_ENABLE=1 on the vehicle: a lost link no longer disarms it
     nav_sigma_m: 3
     auto_start: false   # true: arm and switch to AUTO right after a mission upload

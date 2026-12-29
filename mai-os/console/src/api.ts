@@ -39,6 +39,10 @@ export type AssetRow = {
   water_temp_c?: number | null;
   /** An operator's stop stands, or the vehicle says that it holds. */
   stopped?: boolean;
+  /** The vehicle says that its motors are off: a resume or return must arm it. */
+  disarmed?: boolean;
+  /** Depth at which this AUV or ROV comes home unless the operator says otherwise. */
+  return_depth_m?: number | null;
   /** The latest stop, return or resume order released to this vehicle. */
   order?: {type: OrderType; delivery: string; detail: string} | null;
 };

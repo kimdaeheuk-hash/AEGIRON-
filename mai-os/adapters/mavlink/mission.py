@@ -60,6 +60,24 @@ class MissionItem:
     alt_m: float
 
 
+def build_way_home(
+    here: tuple[float, float], home: tuple[float, float], alt_m: float
+) -> list[MissionItem]:
+    """Vertically to alt_m, level to home, and stay there (it never "completes")."""
+    from pymavlink import mavutil
+
+    mav = mavutil.mavlink
+    legs = [
+        (mav.MAV_FRAME_GLOBAL, mav.MAV_CMD_NAV_WAYPOINT, home, 0.0),
+        (mav.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, mav.MAV_CMD_NAV_WAYPOINT, here, alt_m),
+        (mav.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT, mav.MAV_CMD_NAV_LOITER_UNLIM, home, alt_m),
+    ]
+    return [
+        MissionItem(i, frame, command, round(geo[0] * 1e7), round(geo[1] * 1e7), alt)
+        for i, (frame, command, geo, alt) in enumerate(legs)
+    ]
+
+
 def build_items(
     frame: LocalFrame, points: list[Vec2], alt_m: float, home_geo: tuple[float, float]
 ) -> list[MissionItem]:

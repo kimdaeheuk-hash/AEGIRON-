@@ -53,6 +53,13 @@ class DecisionBody(BaseModel):
 
 class OrderBody(BaseModel):
     type: Literal["HOLD", "RETURN_HOME", "RESUME"]
+    depth_m: float | None = Field(
+        default=None,
+        ge=0,
+        le=1000,
+        allow_inf_nan=False,
+        description="RETURN_HOME of an AUV or ROV: travel depth",
+    )
 
 
 class ControlBody(BaseModel):
@@ -223,7 +230,7 @@ def create_app(
         if asset_id not in rt.core.assets:
             raise HTTPException(status_code=404, detail="unknown asset")
         try:
-            p = await rt.order(asset_id, body.type, user.name)
+            p = await rt.order(asset_id, body.type, user.name, body.depth_m)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"proposal_id": str(p.proposal_id), "status": p.status}
