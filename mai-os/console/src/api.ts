@@ -14,7 +14,7 @@ export const DEMO_TOKENS: Record<Role, string> = {
   supervisor: 'demo-supervisor',
 };
 
-export type OrderType = 'HOLD' | 'RETURN_HOME';
+export type OrderType = 'HOLD' | 'RETURN_HOME' | 'RESUME';
 
 export interface Estimate {
   e: number;
@@ -37,7 +37,9 @@ export type AssetRow = {
   task_id?: string;
   wp_index?: number;
   water_temp_c?: number | null;
-  /** The latest HOLD or RETURN_HOME released to this vehicle. */
+  /** An operator's stop stands, or the vehicle says that it holds. */
+  stopped?: boolean;
+  /** The latest stop, return or resume order released to this vehicle. */
   order?: {type: OrderType; delivery: string; detail: string} | null;
 };
 

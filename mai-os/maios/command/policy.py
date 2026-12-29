@@ -13,8 +13,10 @@ DECIDERS: dict[RiskLevel, frozenset[Role]] = {
 }
 
 # Orders an operator may give one vehicle directly. Stopping must never wait for a second
-# person; calling a vehicle home ends its mission, so the supervisor decides.
-ORDER_RISK: dict[CommandType, RiskLevel] = {"HOLD": "L1", "RETURN_HOME": "L3"}
+# person; calling a vehicle home ends its mission, so the supervisor decides. Resuming sets a
+# vehicle in motion, so it needs an approval, which the operator may give.
+ORDER_RISK: dict[CommandType, RiskLevel] = {"HOLD": "L1", "RETURN_HOME": "L3", "RESUME": "L2"}
+STOPS: frozenset[CommandType] = frozenset({"HOLD", "RETURN_HOME"})
 
 
 def can_decide(role: Role, risk: RiskLevel) -> bool:

@@ -41,7 +41,9 @@ ObservationKind = Literal[
 TaskStatus = Literal["PLANNED", "ASSIGNED", "ACTIVE", "DONE", "ORPHANED"]
 RiskLevel = Literal["L0", "L1", "L2", "L3"]
 ProposalStatus = Literal["OPEN", "APPROVED", "REJECTED", "EXPIRED"]
-CommandType = Literal["ASSIGN_TASK", "CANCEL_TASK", "SET_REPORT_INTERVAL", "RETURN_HOME", "HOLD"]
+CommandType = Literal[
+    "ASSIGN_TASK", "CANCEL_TASK", "SET_REPORT_INTERVAL", "RETURN_HOME", "HOLD", "RESUME"
+]
 DeliveryStatus = Literal["QUEUED", "SENT", "ACKED", "FAILED", "EXPIRED"]
 Role = Literal["viewer", "operator", "supervisor"]
 

@@ -117,7 +117,7 @@ class Command(BaseModel):
     command_id: UUID
     target: str
     type: Literal["ASSIGN_TASK", "CANCEL_TASK", "SET_REPORT_INTERVAL",
-                  "RETURN_HOME", "HOLD"]
+                  "RETURN_HOME", "HOLD", "RESUME"]
     params: dict[str, Any]
     expires_t: float
     delivery: Literal["QUEUED", "SENT", "ACKED", "FAILED", "EXPIRED"]

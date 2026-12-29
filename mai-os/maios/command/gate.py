@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from maios.command.policy import ORDER_RISK, can_decide
+from maios.command.policy import ORDER_RISK, STOPS, can_decide
 from maios.integration import CommandLink
 from maios.schema import events as ev
 from maios.schema.models import Approval, Command, Proposal, RiskLevel, Role
@@ -24,7 +24,7 @@ NEEDS_APPROVAL: frozenset[RiskLevel] = frozenset({"L2", "L3"})
 
 
 NOT_REACHED = "유효 시간 안에 기체에 전달하지 못함"
-REPLACED = "더 새로운 정지·귀환 명령으로 대체됨"
+REPLACED = "더 새로운 정지·귀환·재개 명령으로 대체됨"
 
 
 class DecisionError(PermissionError):
@@ -100,11 +100,12 @@ class CommandGate:
             self.commands[c.command_id] = c
             q = self.queues.setdefault(c.target, [])
             if c.type in ORDER_RISK:
-                # a stop goes first, and an older one that never went out must not follow it
+                # an older order that never went out must not follow the new one and undo it
                 for old in [x for x in q if x.type in ORDER_RISK]:
                     self._set(old, "EXPIRED", REPLACED)
                     q.remove(old)
-                q.insert(0, c)
+            if c.type in STOPS:
+                q.insert(0, c)  # before everything else that is waiting
             else:
                 q.append(c)
             self.emit(ev.COMMAND_UPDATED, "system", c.model_dump(mode="json"))
@@ -170,10 +171,13 @@ class CommandGate:
             self.queues[c.target] = [x for x in q if x.command_id != command_id]
         return True
 
-    def last_order(self, target: str) -> Command | None:
-        """The latest HOLD or RETURN_HOME released to this vehicle."""
+    def last_order(self, target: str, in_force: bool = False) -> Command | None:
+        """The latest HOLD, RETURN_HOME or RESUME released to this vehicle.
+        in_force: skip those that were refused or expired; the one before them still stands."""
         for c in reversed(self.commands.values()):
             if c.target == target and c.type in ORDER_RISK:
+                if in_force and c.delivery in ("FAILED", "EXPIRED"):
+                    continue
                 return c
         return None
 

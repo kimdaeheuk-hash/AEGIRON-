@@ -4,14 +4,17 @@ One connection and one worker thread per vehicle (pymavlink blocks). The thread
   * turns telemetry into Observations (see telemetry.py) and queues them for the runtime,
   * runs commands: ASSIGN_TASK/CANCEL_TASK change the planned lanes and the whole mission is
     uploaded again (MISSION_COUNT -> MISSION_REQUEST_INT -> MISSION_ITEM_INT -> MISSION_ACK);
-    HOLD and RETURN_HOME change the flight mode; SET_REPORT_INTERVAL changes the data rate.
+    HOLD, RETURN_HOME and RESUME change the flight mode; SET_REPORT_INTERVAL the data rate.
+    ArduSub has no return mode, so a sub is guided home: straight up to return_alt_m first (a
+    slanted path could meet a rising seabed), then level to its home position, where it stays.
 A command is acknowledged to the core (an `ack` observation) only when the vehicle confirmed it.
 One that the vehicle refused is reported as FAILED with the reason. One that was interrupted by a
 broken or silent link is tried again when the vehicle is heard, until it expires.
 
 Safety: the adapter never arms a vehicle or starts a mission unless that vehicle is configured
 with auto_start. Even then an ordered HOLD or RETURN_HOME stands: a changed plan is uploaded but
-not started until someone switches the vehicle to AUTO. Cancelling a lane never starts a vehicle.
+not started until a RESUME or someone switching the vehicle to AUTO. Cancelling a lane never
+starts a vehicle, and RESUME arms one only with auto_start.
 Re-uploading a mission restarts the lane that was in progress.
 """
 
@@ -45,6 +48,7 @@ EXCHANGE_TRIES = 4  # attempts for one request/reply exchange
 SETTLE_TIMEOUT_S = 3.0  # an accepted mode or arm change shows in a heartbeat within this time
 REOPEN_DELAY_S = 1.0  # pause before opening a lost or refused connection again
 GCS_SYSTEM_ID = 255
+ALT_MARGIN_M = 0.5  # a returning sub is up when it is this close to return_alt_m
 KEEP_FAILURES = 100
 HOLD_MODES = ("HOLD", "POSHOLD")  # Rover, Sub: the first one the vehicle has is used
 
@@ -57,6 +61,7 @@ class VehicleConfig:
     system_id: int = 1
     component_id: int = 1
     alt_m: float = 0.0  # waypoint altitude relative to home (negative = depth for a sub)
+    return_alt_m: float = -1.0  # a sub comes home at this altitude (never deeper than it is)
     nav_sigma_m: float = 3.0  # 1-sigma horizontal position error of the vehicle's own fix
     auto_start: bool = False  # arm and switch to AUTO after a mission upload
 
@@ -99,6 +104,8 @@ class _Link:
         self.failures: deque[str] = deque(maxlen=KEEP_FAILURES)
         self.problems: queue.SimpleQueue[str] = queue.SimpleQueue()  # for the operator
         self._stop_ordered = False  # HOLD or RETURN_HOME: stands until someone selects AUTO
+        self._return_stage = ""  # ASCEND or TRANSIT while a sub is guided home
+        self._off_lane = False  # an ordered return took it away from the lane it was on
         self._last_text = ""  # latest STATUSTEXT from the vehicle (pre-arm reasons)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.run, name=f"mav-{cfg.asset_id}", daemon=True)
@@ -134,6 +141,7 @@ class _Link:
                     last_error = ""
                 self._send_gcs_heartbeat()
                 self._run_jobs()
+                self._watch_return()
                 self._pump(0.1)
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
@@ -233,7 +241,11 @@ class _Link:
     def _take_jobs(self) -> None:
         with contextlib.suppress(queue.Empty):
             while True:
-                self._todo.append(self.jobs.get_nowait())
+                new = self.jobs.get_nowait()
+                if new.type in STOP_COMMANDS:  # a resume given before this stop is void
+                    for old in [c for c in self._todo if c.type == "RESUME"]:
+                        self._refuse(old, "a newer stop order came in")
+                self._todo.append(new)
         self._todo.sort(key=lambda c: c.type not in STOP_COMMANDS)  # stable: stops come first
 
     def _drop_expired(self) -> None:
@@ -295,8 +307,7 @@ class _Link:
         if self._upload(plan):
             self.plan = plan
             self.tel.set_plan(plan)
-            for kind, value, sigma in (self.tel.progress_row(),):
-                self._emit(kind, value, sigma, self.clock.now())
+            self._emit_progress()
             if plan.lanes:
                 self.conn.mav.mission_set_current_send(self.cfg.system_id, self.cfg.component_id, 1)
             for cmd in list(batch):  # the vehicle has the plan, whatever happens to the start
@@ -314,8 +325,8 @@ class _Link:
         elif running:
             if not self._set_mode("AUTO"):
                 self._problem("the vehicle holds: it did not go back to AUTO")
-        elif self.cfg.auto_start and new_work:
-            self._auto_start()
+        elif self.cfg.auto_start and new_work and (why := self._auto_start()):
+            self._problem(f"auto_start: {why}")
 
     def _run_simple(self, cmd: Command) -> None:
         ok = False
@@ -324,10 +335,16 @@ class _Link:
             ok = self._hold()
         elif cmd.type == "RETURN_HOME":
             self._stop_ordered = True
-            if "RTL" not in (self.conn.mode_mapping() or {}):  # ArduSub
-                self._refuse(cmd, "this vehicle has no return mode (RTL)")
+            if why := self._return_home():
+                self._refuse_unless_silent([cmd], why)
                 return
-            ok = self._set_mode("RTL")
+            ok = True
+        elif cmd.type == "RESUME":
+            if why := self._resume():
+                self._stop_ordered = True
+                self._refuse_unless_silent([cmd], why)
+                return
+            ok = True
         elif cmd.type == "SET_REPORT_INTERVAL":
             self.tel.report_interval_s = max(float(cmd.params["seconds"]), 0.1)
             self._request_streams()
@@ -337,11 +354,107 @@ class _Link:
         else:
             self._refuse_unless_silent([cmd], f"{cmd.type} was not accepted")
 
-    def _auto_start(self) -> None:
+    # --- return and resume: each returns why it did not work, or "" ---------------------
+    def _return_home(self) -> str:
+        self.tel.home_geo = None  # ask again: the vehicle moves it when it is armed
+        if "RTL" in (self.conn.mode_mapping() or {}):
+            if not self._set_mode("RTL"):
+                return "RETURN_HOME was not accepted"
+            self._request_home()  # only to see the arrival
+        else:
+            if not self.tel.armed:
+                return "the vehicle is disarmed: it cannot return"
+            if not self._request_home() or self.tel.last_geo is None:
+                held = "it holds" if self._hold() else "it did not accept a hold mode either"
+                return f"the vehicle did not tell its home position; {held}"
+            up = max(self.tel.rel_alt_m, self.cfg.return_alt_m)
+            if not (self._set_mode("GUIDED") and self._goto(self.tel.last_geo, up)):
+                held = "it holds" if self._hold() else "it did not accept a hold mode either"
+                return f"the vehicle did not accept the way home; {held}"
+            self._return_stage = "ASCEND"
+        self._off_lane = True
+        self.tel.returning = "HOME"
+        self._emit_progress()
+        return ""
+
+    def _watch_return(self) -> None:
+        """The second leg of a guided return, and the arrival of any return."""
+        if self.tel.returning != "HOME":
+            self._return_stage = ""
+            return
+        if self._silent() or self.tel.home_geo is None:
+            return
+        if self._return_stage == "ASCEND":
+            up = self.cfg.return_alt_m
+            if self.tel.rel_alt_m < up - ALT_MARGIN_M:
+                return
+            if self._goto(self.tel.home_geo, max(self.tel.rel_alt_m, up)):
+                self._return_stage = "TRANSIT"
+            elif not self._silent():  # when it went quiet: again when it is heard
+                self._return_stage = ""
+                held = "it holds" if self._hold() else "it did not accept a hold mode either"
+                self._problem(f"return: the vehicle did not accept the way home; {held}")
+        elif self.tel.at_home():
+            self._return_stage = ""
+            self.tel.returning = "RETURNED"
+            self._emit_progress()
+
+    def _resume(self) -> str:
+        if self.tel.mode == "AUTO" and self.tel.armed:
+            return ""
+        pending = [t for t in self.plan.task_ids() if t not in self.tel.done]
+        if not pending:
+            return "no unfinished lane on the vehicle"
+        if not self.tel.armed and not self.cfg.auto_start:
+            return "the vehicle is disarmed: arm it from the ground station first"
+        if self._off_lane:
+            # going on to the lane's next waypoint would leave a gap in the survey
+            at = self.plan.locate(self.tel.current_seq)
+            lane = at[0] if at is not None and at[0] in pending else pending[0]
+            seq = self.plan.first_seq(lane)
+            m = self.conn.mav
+            m.mission_set_current_send(self.cfg.system_id, self.cfg.component_id, seq)
+            if not self._settled(lambda: self.tel.current_seq == seq):
+                return "the vehicle did not go back to the start of its lane"
+        self._stop_ordered = False
+        if not self.tel.armed:
+            why = self._auto_start()
+        else:
+            why = "" if self._set_mode("AUTO") else "the vehicle did not accept AUTO mode"
+        if not why:
+            self._off_lane = False
+        return why
+
+    def _emit_progress(self) -> None:
+        kind, value, sigma = self.tel.progress_row()
+        self._emit(kind, value, sigma, self.clock.now())
+
+    def _request_home(self) -> bool:
+        from pymavlink import mavutil
+
+        m = mavutil.mavlink
+        self._command_long(m.MAV_CMD_REQUEST_MESSAGE, m.MAVLINK_MSG_ID_HOME_POSITION)
+        return self._settled(lambda: self.tel.home_geo is not None)
+
+    def _goto(self, geo: tuple[float, float], alt_m: float) -> bool:
+        from pymavlink import mavutil
+
+        m = mavutil.mavlink
+        for _ in range(EXCHANGE_TRIES):
+            self.conn.mav.command_int_send(
+                self.cfg.system_id, self.cfg.component_id, m.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                m.MAV_CMD_DO_REPOSITION, 0, 0, -1, 0, 0, 0,
+                round(geo[0] * 1e7), round(geo[1] * 1e7), min(alt_m, 0.0),
+            )  # fmt: skip
+            if (ok := self._acked(m.MAV_CMD_DO_REPOSITION)) is not None:
+                return ok
+        return False
+
+    def _auto_start(self) -> str:
         """Arm, then switch to AUTO. The order matters: ArduSub runs the mission as soon as it
         is in AUTO, and while disarmed it skips through the waypoints as "reached".
         The mission is already on the vehicle either way; a refusal (ArduPilot's pre-arm
-        checks) is recorded with the vehicle's own reason, never hidden."""
+        checks) is returned with the vehicle's own reason, never hidden."""
         if self.tel.mode == "AUTO" and not self.tel.armed:
             self._hold()
         was_armed = self.tel.armed
@@ -349,16 +462,16 @@ class _Link:
         if not self._arm():
             self._wait(set(), 0.4)  # the reason (STATUSTEXT) can trail the refusal
             reason = f": {self._last_text}" if self._last_text else ""
-            self._problem(f"auto_start: the vehicle refused to arm{reason}")
-            return
+            return f"the vehicle refused to arm{reason}"
         if self._stop_ordered:  # it came in while the vehicle was arming
             if not was_armed:
                 self._disarm()
-            return
+            return ""
         if not self._set_mode("AUTO"):
-            self._problem("auto_start: the vehicle did not accept AUTO mode")
             if not was_armed:
                 self._disarm()  # do not leave it armed with nothing to do
+            return "the vehicle did not accept AUTO mode"
+        return ""
 
     def _fail(self, why: str) -> None:
         log.warning("%s: %s", self.cfg.asset_id, why)
@@ -390,12 +503,18 @@ class _Link:
             self.conn.mav.command_long_send(
                 self.cfg.system_id, self.cfg.component_id, command, 0, *p
             )
-            deadline = time.monotonic() + STEP_TIMEOUT_S
-            while (left := deadline - time.monotonic()) > 0:
-                msg = self._wait({"COMMAND_ACK"}, left)
-                if msg is not None and msg.command == command:
-                    return bool(msg.result == 0)  # MAV_RESULT_ACCEPTED
+            if (ok := self._acked(command)) is not None:
+                return ok
         return False
+
+    def _acked(self, command: int) -> bool | None:
+        """The vehicle's answer to one command, or None when it did not answer."""
+        deadline = time.monotonic() + STEP_TIMEOUT_S
+        while (left := deadline - time.monotonic()) > 0:
+            msg = self._wait({"COMMAND_ACK"}, left)
+            if msg is not None and msg.command == command:
+                return bool(msg.result == 0)  # MAV_RESULT_ACCEPTED
+        return None
 
     def _set_mode(self, name: str) -> bool:
         from pymavlink import mavutil
@@ -559,6 +678,7 @@ class MavlinkAdapter:
                 "SET_REPORT_INTERVAL",
                 "RETURN_HOME",
                 "HOLD",
+                "RESUME",
             ],
             observation_kinds=[
                 "position",

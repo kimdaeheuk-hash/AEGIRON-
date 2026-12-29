@@ -38,6 +38,7 @@ class SimVehicle:
     home: Vec2 = (0.0, 0.0)
     next_report_t: float = 0.0
     ordered_home: bool = False
+    returned: bool = False  # it came home because it was ordered to
     _acks: list[str] = field(default_factory=list)
     _patrol_i: int = 0
 
@@ -76,8 +77,17 @@ class SimVehicle:
             self.report_interval_s = float(p["seconds"])
         elif cmd.type == "RETURN_HOME":
             self.mode, self.ordered_home = "HOME", True
+            self.wp_index = 0  # it leaves the lane: a resume flies that lane from its start
         elif cmd.type == "HOLD":
             self.mode = "HOLD"
+        elif cmd.type == "RESUME" and self.mode not in ("TRANSIT", "ACTIVE"):
+            self.ordered_home = False
+            if self.kind == "USV" and self.patrol:
+                self.mode = "ACTIVE"
+            elif self.queue:
+                self.mode = "ACTIVE" if self.wp_index else "TRANSIT"
+            else:
+                self.mode = "HOME"  # nothing left to do
         self._acks.append(str(cmd.command_id))
 
     def pop_acks(self) -> list[str]:
@@ -87,7 +97,7 @@ class SimVehicle:
     def progress(self) -> dict[str, float | str]:
         tid = self.queue[0].task_id if self.queue and self.mode in ("TRANSIT", "ACTIVE") else ""
         return {
-            "state": self.mode,
+            "state": "RETURNED" if self.returned and self.mode == "IDLE" else self.mode,
             "task_id": tid,
             "wp_index": float(self.wp_index),
             "queued": ",".join(q.task_id for q in self.queue),
@@ -108,7 +118,7 @@ class SimVehicle:
 
     def _arrive(self) -> None:
         if self.mode == "HOME":
-            self.mode, self.ordered_home = "IDLE", False
+            self.mode, self.returned, self.ordered_home = "IDLE", self.ordered_home, False
             return
         if self.kind == "USV" and self.patrol:
             self._patrol_i += 1

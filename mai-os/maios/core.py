@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from maios.command.gate import CommandGate
-from maios.command.policy import ORDER_RISK
+from maios.command.policy import ORDER_RISK, STOPS
 from maios.fleet.allocate import Candidate, lane_length, reassign
 from maios.integration import CommandLink
 from maios.mission.survey import lawnmower_lanes, split_contiguous
@@ -199,6 +199,9 @@ class Core:
                     self._awaiting_candidates.discard(lost)
         if decision != "APPROVE":
             return
+        for c in self.gate.proposals[proposal_id].commands:
+            if c.type in STOPS:
+                self._drop_open_resume(c.target)
         assignees: set[str] = set()
         for asset_id, tasks in self._proposal_tasks.get(proposal_id, {}).items():
             assignees.add(asset_id)
@@ -222,14 +225,35 @@ class Core:
         return "NO_CANDIDATE" if asset_id in self._awaiting_candidates else "NO_LANES"
 
     def order(self, target: str, type: CommandType, user: str) -> Proposal:
-        """HOLD goes out at once; RETURN_HOME waits in the inbox for the supervisor."""
+        """HOLD goes out at once; RETURN_HOME (supervisor) and RESUME wait in the inbox."""
         if self.assets[target].kind == "BUOY":
             raise ValueError(f"{target} is moored: it cannot stop or return")
+        if type == "RESUME" and not self.is_stopped(target):
+            raise ValueError(f"{target} is not stopped")
         for p in self.gate.proposals.values():
             if p.status == "OPEN" and [(c.target, c.type) for c in p.commands] == [(target, type)]:
                 return p  # already asked
-        reason = {"HOLD": f"{target} 정지 명령", "RETURN_HOME": f"{target} 귀환 요청"}[type]
-        return self.command(target, type, {}, ORDER_RISK[type], reason=reason, actor=user)
+        if type == "HOLD":
+            self._drop_open_resume(target)
+        what = {"HOLD": "정지 명령", "RETURN_HOME": "귀환 요청", "RESUME": "임무 재개 요청"}[type]
+        return self.command(
+            target, type, {}, ORDER_RISK[type], reason=f"{target} {what}", actor=user
+        )
+
+    def is_stopped(self, asset_id: str) -> bool:
+        """Does an operator's stop stand, or does the vehicle say that it holds?"""
+        if self.engine.tracks[asset_id].dr.state == "HOLD":
+            return True
+        last = self.gate.last_order(asset_id, in_force=True)
+        return last is not None and last.type in STOPS
+
+    def _drop_open_resume(self, target: str) -> None:
+        """A resume that was asked for before the newest stop must not be approved after it."""
+        for p in list(self.gate.proposals.values()):
+            if p.status == "OPEN" and [(c.target, c.type) for c in p.commands] == [
+                (target, "RESUME")
+            ]:
+                self.gate.expire(p.proposal_id, "새 정지·귀환 명령으로 취소")
 
     def command(
         self,

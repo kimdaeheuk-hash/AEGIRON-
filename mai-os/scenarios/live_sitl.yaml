@@ -16,5 +16,6 @@ vehicles:
     connection: "udpin:0.0.0.0:14550"
     system_id: 1
     alt_m: 0
+    # return_alt_m: -1   # ArduSub only: it rises to this altitude first, then comes home
     nav_sigma_m: 3
     auto_start: false   # true: arm and switch to AUTO right after a mission upload

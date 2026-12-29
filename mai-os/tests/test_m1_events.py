@@ -117,7 +117,8 @@ def test_schema_export_script_matches_committed_files(tmp_path: Path) -> None:
 def test_no_weapon_or_engagement_command_types() -> None:
     schema = ALL_MODELS["Command"].model_json_schema()
     allowed = set(schema["properties"]["type"]["enum"])
-    assert allowed == {"ASSIGN_TASK", "CANCEL_TASK", "SET_REPORT_INTERVAL", "RETURN_HOME", "HOLD"}
+    movement = {"RETURN_HOME", "HOLD", "RESUME"}
+    assert allowed == {"ASSIGN_TASK", "CANCEL_TASK", "SET_REPORT_INTERVAL"} | movement
 
 
 async def test_postgres_rejects_update_and_delete_at_db_level(store: EventStore) -> None:

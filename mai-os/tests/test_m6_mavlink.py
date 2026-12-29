@@ -395,9 +395,9 @@ async def test_a_disarmed_sub_in_auto_never_completes_a_lane() -> None:
         await eventually(lambda: link.tel.rejected_reached == 1)
         assert all(o.value["done"] == "" for o in r.kinds("task_progress"))
         assert r.kinds("task_progress")[-1].value["state"] == "HOLD"
-        r.adapter.send_now(cmd("USV-1", "RETURN_HOME"))  # a sub has no RTL: say so
+        r.adapter.send_now(cmd("USV-1", "RETURN_HOME"))  # it is not armed: say so
         await eventually(lambda: bool(r.adapter.failures()))
-        assert "no return mode" in r.adapter.failures()["USV-1"][0]
+        assert "disarmed" in r.adapter.failures()["USV-1"][0]
     finally:
         r.vehicle.stop()
         await r.adapter.close()

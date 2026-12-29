@@ -22,7 +22,8 @@
         "CANCEL_TASK",
         "SET_REPORT_INTERVAL",
         "RETURN_HOME",
-        "HOLD"
+        "HOLD",
+        "RESUME"
       ],
       "title": "Type",
       "type": "string"

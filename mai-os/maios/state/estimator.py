@@ -106,7 +106,9 @@ class DeadReckoning:
         dist = self.speed_mps * dt
         path = self.path(lanes)
         # IDLE means "not on a mission", not "standing still": it may be driven by hand
-        still = self.state == "HOLD" or (self.state == "IDLE" and self.speed_mps < UNDER_WAY_MPS)
+        still = self.state in ("HOLD", "RETURNED") or (
+            self.state == "IDLE" and self.speed_mps < UNDER_WAY_MPS
+        )
         if self.kind == "BUOY" or still or dist == 0:
             e, n = e0, n0
         elif path is not None:

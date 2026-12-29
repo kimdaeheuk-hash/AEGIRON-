@@ -38,13 +38,13 @@ if (!painted) fail('3D canvas is empty');
 // run: resume and watch the clock advance
 const clock = page.locator('.clock .v');
 const t0 = await clock.innerText();
-await page.getByRole('button', {name: '재개'}).click();
+await page.getByRole('button', {name: '재개', exact: true}).click();
 await page.getByRole('button', {name: '일시정지'}).waitFor();
 await page.waitForTimeout(2500);
 const t1 = await clock.innerText();
 if (t0 === t1) fail(`mission clock did not advance (${t0})`);
 await page.getByRole('button', {name: '일시정지'}).click();
-await page.getByRole('button', {name: '재개'}).waitFor();
+await page.getByRole('button', {name: '재개', exact: true}).waitFor();
 
 // approve the initial plan and see it in the feed
 await page.locator('.prop').getByRole('button', {name: '승인', exact: true}).first().click();

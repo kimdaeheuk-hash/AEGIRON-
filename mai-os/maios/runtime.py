@@ -229,6 +229,7 @@ class Runtime:
                 "state": tr.dr.state,
                 "task_id": tr.dr.task_id,
                 "wp_index": tr.dr.wp_index,
+                "stopped": core.is_stopped(aid),
                 "order": None
                 if order is None
                 else {"type": order.type, "delivery": order.delivery, "detail": order.detail},

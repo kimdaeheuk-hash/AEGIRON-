@@ -17,7 +17,7 @@ from typing import Any
 from adapters.mavlink.geo import LocalFrame
 
 ROVER_MODES = {"MANUAL": 0, "HOLD": 4, "AUTO": 10, "RTL": 11}
-SUB_MODES = {"MANUAL": 19, "POSHOLD": 16, "AUTO": 3}  # ArduSub has no HOLD and no RTL
+SUB_MODES = {"MANUAL": 19, "POSHOLD": 16, "AUTO": 3, "GUIDED": 4}  # ArduSub has no HOLD and no RTL
 MAV_TYPE_ROVER, MAV_TYPE_SUB = 10, 12
 
 
@@ -45,6 +45,11 @@ class FakeMavVehicle:
         self.rate_hz = rate_hz
         self.battery_pct = battery_pct
         self.heading_deg = 0.0
+        self.u = 0.0
+        self.home = start_enu
+        self.goto: tuple[float, float, float] | None = None  # the GUIDED target
+        self.gotos: list[tuple[float, float, float]] = []
+        self.reject_goto = False
         self.mode = "HOLD"
         self.armed = False
         self.alive = True
@@ -105,10 +110,10 @@ class FakeMavVehicle:
     def _telemetry(self) -> None:
         lat, lon = self.frame.to_geo(self.e, self.n)
         hdg = round(self.heading_deg * 100) % 36000
-        moving = self.armed and self.mode == "AUTO"
+        moving = self.armed and self.mode in ("AUTO", "RTL", "GUIDED")
         self.conn.mav.global_position_int_send(
             int(time.monotonic() * 1000) & 0xFFFFFFFF, round(lat * 1e7), round(lon * 1e7),
-            0, 0, 0, 0, 0, hdg,
+            0, round(self.u * 1000), 0, 0, 0, hdg,
         )  # fmt: skip
         self.conn.mav.vfr_hud_send(
             self.speed_mps if moving else 0.0, self.speed_mps if moving else 0.0,
@@ -116,7 +121,18 @@ class FakeMavVehicle:
         )  # fmt: skip
         self.conn.mav.sys_status_send(0, 0, 0, 500, 12000, -1, self.battery_pct, 0, 0, 0, 0, 0, 0)
 
+    def _toward(self, e: float, n: float, u: float, step: float) -> None:
+        d = math.dist((e, n, u), (self.e, self.n, self.u))
+        k = 1.0 if d <= step else step / d
+        self.e += (e - self.e) * k
+        self.n += (n - self.n) * k
+        self.u += (u - self.u) * k
+
     def _fly(self, dt: float) -> None:
+        if self.armed and self.mode == "RTL":
+            self._toward(*self.home, 0.0, self.speed_mps * dt)
+        if self.armed and self.mode == "GUIDED" and self.goto is not None:
+            self._toward(*self.goto, self.speed_mps * dt)
         if not (self.armed and self.mode == "AUTO") or self._target_seq >= len(self.mission):
             return
         _, _, lat_e7, lon_e7, _ = self.mission[self._target_seq]
@@ -176,6 +192,7 @@ class FakeMavVehicle:
 
     def _on_mission_set_current(self, msg: Any) -> None:
         self._target_seq = int(msg.seq)
+        self.conn.mav.mission_current_send(self._target_seq)
 
     def _skip_through(self) -> None:
         """What ArduSub does in AUTO when it is not armed: every point counts as reached."""
@@ -191,18 +208,35 @@ class FakeMavVehicle:
     def _on_request_data_stream(self, msg: Any) -> None:
         self.stream_requests += 1
 
+    def _on_command_int(self, msg: Any) -> None:
+        m = self.mavutil.mavlink
+        ok = msg.command == m.MAV_CMD_DO_REPOSITION and self.mode == "GUIDED"
+        if ok and not self.reject_goto:
+            self.goto = (*self.frame.to_enu(msg.x / 1e7, msg.y / 1e7), float(msg.z))
+            self.gotos.append(self.goto)
+        else:
+            ok = False
+        self.conn.mav.command_ack_send(
+            msg.command, m.MAV_RESULT_ACCEPTED if ok else m.MAV_RESULT_FAILED
+        )
+
     def _on_command_long(self, msg: Any) -> None:
         m = self.mavutil.mavlink
         result = m.MAV_RESULT_ACCEPTED
         if msg.command == m.MAV_CMD_DO_SET_MODE:
             names = {v: k for k, v in self._modes().items()}
             if int(msg.param2) in names:
-                self.mode = names[int(msg.param2)]
+                self.mode, self.goto = names[int(msg.param2)], None
                 self._heartbeat()  # like ArduPilot: announce a mode change at once
                 if self.is_sub and self.mode == "AUTO" and not self.armed:
                     self._skip_through()
             else:
                 result = m.MAV_RESULT_DENIED
+        elif msg.command == m.MAV_CMD_REQUEST_MESSAGE and int(msg.param1) == 242:
+            lat, lon = self.frame.to_geo(*self.home)
+            self.conn.mav.home_position_send(
+                round(lat * 1e7), round(lon * 1e7), 0, 0, 0, 0, [1, 0, 0, 0], 0, 0, 0
+            )
         elif msg.command == m.MAV_CMD_COMPONENT_ARM_DISARM:
             if msg.param1 >= 0.5 and self.reject_arm:
                 result = m.MAV_RESULT_FAILED

@@ -52,7 +52,7 @@ class DecisionBody(BaseModel):
 
 
 class OrderBody(BaseModel):
-    type: Literal["HOLD", "RETURN_HOME"]
+    type: Literal["HOLD", "RETURN_HOME", "RESUME"]
 
 
 class ControlBody(BaseModel):
@@ -219,7 +219,7 @@ def create_app(
 
     @app.post("/api/assets/{asset_id}/order")
     async def order(asset_id: str, body: OrderBody, rt: Rt, user: Operator) -> dict[str, str]:
-        """Stop a vehicle at once, or ask the supervisor to call it home."""
+        """Stop a vehicle at once, or ask for its return (supervisor) or for a resume."""
         if asset_id not in rt.core.assets:
             raise HTTPException(status_code=404, detail="unknown asset")
         try:
@@ -272,10 +272,12 @@ def create_app(
             rt.listeners.discard(on_change)
             for task in tasks:
                 task.cancel()
-            for r in await asyncio.gather(*tasks, return_exceptions=True):
-                if isinstance(r, Exception) and not isinstance(
-                    r, (WebSocketDisconnect, RuntimeError)
-                ):
+            # not gather(): when this request is cancelled meanwhile, gather raises the children's
+            # cancellation instead, and the server does not recognise that as its own
+            await asyncio.wait(tasks)
+            for task in tasks:
+                r = None if task.cancelled() else task.exception()
+                if r is not None and not isinstance(r, (WebSocketDisconnect, RuntimeError)):
                     log.error("websocket failed", exc_info=r)
 
     if CONSOLE_DIST.is_dir():

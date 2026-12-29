@@ -190,6 +190,12 @@ def test_pausing_is_pushed_to_every_console(client: TestClient) -> None:
         assert not alive and got[0]["paused"] is True
 
 
+def test_closing_a_console_never_leaks_a_cancellation(client: TestClient) -> None:
+    for _ in range(100):  # it was a race: about one close in four
+        with client.websocket_connect("/ws?token=demo-viewer") as ws:
+            ws.receive_json()
+
+
 async def test_a_closed_console_is_forgotten_even_while_paused() -> None:
     """Raw ASGI: the client goes away while nothing changes."""
     app = create_app(runtime_factory=lambda: SimRuntime(SCENARIO), autostart=False)

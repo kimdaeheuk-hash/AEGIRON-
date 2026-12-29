@@ -8,6 +8,7 @@ Pure: no I/O, no clock of its own. The caller passes the receive time of each me
 | VFR_HUD                         | speed, heading                               |
 | SYS_STATUS / BATTERY_STATUS     | battery                                      |
 | HEARTBEAT                       | mode and armed state (-> task_progress state)|
+| HOME_POSITION                   | none (where a return ends)                   |
 | MISSION_CURRENT / ITEM_REACHED  | task_progress (lane, waypoint, lanes done)   |
 """
 
@@ -24,6 +25,8 @@ Row = tuple[str, dict[str, float | str], dict[str, float]]
 ARMED_FLAG = 128  # MAV_MODE_FLAG_SAFETY_ARMED
 HEADING_UNKNOWN = 65535
 REACHED_MARGIN_M = 5.0  # waypoint radius; plus 3 sigma of position error (see _is_at)
+HOME_RADIUS_M = 5.0
+RETURN_MODES = ("RTL", "GUIDED")  # ArduSub has no RTL: the adapter guides it home
 BATTERY_INTERVAL_S = 5.0  # it changes slowly: never more often than this
 
 
@@ -45,6 +48,9 @@ class Telemetry:
         self.armed = False
         self.current_seq = 0
         self.last_geo: tuple[float, float] | None = None
+        self.rel_alt_m = 0.0
+        self.home_geo: tuple[float, float] | None = None
+        self.returning = ""  # HOME or RETURNED while an ordered return stands
         self.rejected_reached = 0
         self._unconfirmed: set[str] = set()  # lanes reported finished since the last heartbeat
         self._last_emit: dict[str, float] = {}
@@ -76,6 +82,8 @@ class Telemetry:
         )
 
     def _state(self, has_work: bool) -> str:
+        if self.returning:
+            return self.returning
         if self.mode == "RTL":
             return "HOME"
         if self.mode in ("HOLD", "POSHOLD"):
@@ -101,6 +109,8 @@ class Telemetry:
         mode, armed = mode_name(msg), bool(msg.base_mode & ARMED_FLAG)
         changed = (mode, armed) != (self.mode, self.armed)
         self.mode, self.armed = mode, armed
+        if mode not in RETURN_MODES:
+            self.returning = ""  # stopped, resumed or taken over by hand
         if self._unconfirmed:
             if armed:
                 self.done |= self._unconfirmed
@@ -115,6 +125,7 @@ class Telemetry:
             return []
         lat, lon = msg.lat / 1e7, msg.lon / 1e7
         self.last_geo = (lat, lon)
+        self.rel_alt_m = msg.relative_alt / 1000.0
         rows: list[Row] = []
         if self._due("position", t):
             e, n = self.frame.to_enu(lat, lon)
@@ -125,6 +136,17 @@ class Telemetry:
                 rows.append(("depth", {"m": -u}, {}))
             rows.append(self.progress_row())
         return rows
+
+    def _on_home_position(self, msg: Any, t: float) -> list[Row]:
+        self.home_geo = (msg.latitude / 1e7, msg.longitude / 1e7)
+        return []
+
+    def at_home(self) -> bool:
+        if self.last_geo is None or self.home_geo is None:
+            return False
+        e, n = self.frame.to_enu(*self.last_geo)
+        he, hn = self.frame.to_enu(*self.home_geo)
+        return math.hypot(he - e, hn - n) <= HOME_RADIUS_M
 
     def _on_vfr_hud(self, msg: Any, t: float) -> list[Row]:
         rows: list[Row] = []

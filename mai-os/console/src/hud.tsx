@@ -116,10 +116,12 @@ function Uncertainty({r95}: {r95: number | null | undefined}) {
   );
 }
 
-const ORDER: Record<OrderType, string> = {HOLD: '정지', RETURN_HOME: '귀환'};
+const ORDER: Record<OrderType, string> = {HOLD: '정지', RETURN_HOME: '귀환', RESUME: '재개'};
 
-/** What became of the last stop or return order, in one line. */
-function orderStatus(a: AssetRow, returnAsked: boolean): {text: string; tone: string} | null {
+/** What became of the last order, in one line. `asked` is a request still waiting in the inbox. */
+function orderStatus(a: AssetRow, asked: OrderType | null): {text: string; tone: string} | null {
+  if (asked === 'RETURN_HOME') return {text: '귀환 요청이 승인함에 있습니다 · 감독자 승인 필요', tone: 'warn'};
+  if (asked === 'RESUME') return {text: '재개 요청이 승인함에 있습니다 · 승인하면 출발합니다', tone: 'warn'};
   const o = a.order;
   if (o) {
     const name = ORDER[o.type];
@@ -128,27 +130,31 @@ function orderStatus(a: AssetRow, returnAsked: boolean): {text: string; tone: st
     if (o.delivery === 'FAILED') return {text: `${name} 명령을 기체가 거부함: ${o.detail}`, tone: 'bad'};
     if (o.delivery === 'EXPIRED') return {text: `${name} 명령 만료: ${o.detail}`, tone: 'bad'};
   }
-  if (returnAsked) return {text: '귀환 요청이 승인함에 있습니다 · 감독자 승인 필요', tone: 'warn'};
-  if (a.state === 'HOLD') return {text: '정지 중 · 콘솔에는 아직 재개 명령이 없습니다', tone: 'ok'};
+  if (a.state === 'HOLD') return {text: '정지 중 · 임무 재개를 누르고 승인하면 다시 출발', tone: 'ok'};
   if (a.state === 'HOME') return {text: '귀환 중', tone: 'ok'};
+  if (a.state === 'RETURNED') return {text: '귀환 완료 · 출발점에서 대기 중', tone: 'ok'};
   return null;
 }
 
 function Orders(props: {asset: AssetRow; proposals: ProposalRow[]; role: Role; busy: string | null; onOrder: (id: string, t: OrderType) => void}) {
   const {asset: a, proposals, role, busy, onOrder} = props;
   if (a.kind === 'BUOY') return null; // moored
-  const returnAsked = proposals.some(
-    (p) => p.status === 'OPEN' && p.commands?.some((c) => c.target === a.asset_id && c.type === 'RETURN_HOME'),
-  );
-  const st = orderStatus(a, returnAsked);
-  const off = role === 'viewer';
+  const isOpen = (type: OrderType) =>
+    proposals.some((p) => p.status === 'OPEN' && p.commands?.some((c) => c.target === a.asset_id && c.type === type));
+  const returnAsked = isOpen('RETURN_HOME');
+  const resumeAsked = isOpen('RESUME');
+  const st = orderStatus(a, returnAsked ? 'RETURN_HOME' : resumeAsked ? 'RESUME' : null);
+  const off = (type: OrderType) => role === 'viewer' || busy === `${type}:${a.asset_id}`;
   return (
     <div className="orders">
-      <button className="stop" disabled={off || busy === `HOLD:${a.asset_id}`} onClick={() => onOrder(a.asset_id, 'HOLD')}>
+      <button className="stop" disabled={off('HOLD')} onClick={() => onOrder(a.asset_id, 'HOLD')}>
         {a.asset_id} 정지
       </button>
-      <button disabled={off || returnAsked || busy === `RETURN_HOME:${a.asset_id}`} onClick={() => onOrder(a.asset_id, 'RETURN_HOME')}>
-        귀환 요청
+      <button disabled={off('RESUME') || !a.stopped || resumeAsked} onClick={() => onOrder(a.asset_id, 'RESUME')}>
+        임무 재개
+      </button>
+      <button disabled={off('RETURN_HOME') || returnAsked} onClick={() => onOrder(a.asset_id, 'RETURN_HOME')}>
+        귀환
       </button>
       {st ? (
         <p role="status" data-s={st.tone}>
@@ -274,11 +280,11 @@ function commandSummary(p: ProposalRow): string {
 
 const isOrder = (type: string) => type in ORDER;
 
-/** Stop and return orders that did not work: shown whichever unit is selected. */
+/** Stop, return and resume orders that did not work: shown whichever unit is selected. */
 function orderProblems(assets: AssetRow[]): string[] {
   return assets
     .filter((a) => a.order?.delivery === 'FAILED' || a.order?.delivery === 'EXPIRED')
-    .map((a) => `${a.asset_id} ${orderStatus(a, false)?.text}`);
+    .map((a) => `${a.asset_id} ${orderStatus(a, null)?.text}`);
 }
 
 /** Commands of the latest approved plan that never took effect, one line per vehicle. */
