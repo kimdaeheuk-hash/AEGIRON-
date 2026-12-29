@@ -97,6 +97,7 @@ class Command(_Model):
     params: dict[str, Any] = Field(default_factory=dict)
     expires_t: float
     delivery: DeliveryStatus = "QUEUED"
+    detail: str = ""  # why it FAILED or EXPIRED, for the operator
 
 
 class Proposal(_Model):

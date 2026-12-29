@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import math
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -18,9 +20,13 @@ from adapters.sim import SimAdapter
 from maios.audit.store import EventStore, MemoryEventStore
 from maios.core import Core
 from maios.integration import CommandLink
+from maios.schema import events as ev
 from maios.schema.models import Asset, Event, Role
 from maios.state.params import Coverage
 from sim.scenario import load_scenario
+
+log = logging.getLogger("maios.runtime")
+FEED_ROWS = 60
 
 Listener = Callable[[], Awaitable[None]]
 
@@ -39,7 +45,9 @@ class Runtime:
 
     def __init__(self, store: EventStore | None, speed: float) -> None:
         self.store: EventStore = store or MemoryEventStore()
-        self._pending: list[Event] = []
+        self._pending: deque[Event] = deque()  # not in the store yet
+        self._feed: deque[Event] = deque(maxlen=FEED_ROWS)
+        self.store_error: str | None = None  # shown on the console: the audit log is behind
         self.speed = speed
         self.paused = False
         self.lock = asyncio.Lock()
@@ -47,12 +55,33 @@ class Runtime:
         self._task: asyncio.Task[None] | None = None
 
     def _make_core(self, coverage: Coverage, link: CommandLink) -> Core:
-        return Core(coverage=coverage, link=link, sink=self._pending.append)
+        return Core(coverage=coverage, link=link, sink=self._on_event)
+
+    def _on_event(self, e: Event) -> None:
+        self._pending.append(e)
+        if self._in_feed(e):
+            self._feed.append(e)
 
     async def _flush(self) -> None:
-        batch, self._pending[:] = list(self._pending), []
-        for e in batch:
-            await self.store.append(e.type, e.actor, e.payload, e.t)
+        """Write new events to the store. If it fails they stay queued, in order, and the next
+        flush tries again: a database outage stops neither the run nor leaves a gap."""
+        try:
+            if self.store_error is not None:  # was the last one written although it "failed"?
+                last = await self.store.last_seq()
+                while self._pending and self._pending[0].seq <= last:
+                    self._pending.popleft()
+            while self._pending:
+                e = self._pending[0]
+                await self.store.append(e.type, e.actor, e.payload, e.t)
+                self._pending.popleft()
+        except Exception as exc:
+            if self.store_error is None:
+                log.exception("event store failed; %d events are waiting", len(self._pending))
+            self.store_error = f"{type(exc).__name__}: {exc}"
+            return
+        if self.store_error is not None:
+            log.warning("event store is back")
+            self.store_error = None
 
     async def decide(
         self, proposal_id: uuid.UUID, user: str, role: Role, decision: str, seen: int | None
@@ -69,9 +98,26 @@ class Runtime:
         await self._notify()
         return None if p is None else str(p.proposal_id)
 
+    async def repropose_plan(self) -> str | None:
+        async with self.lock:
+            p = self.core.repropose_plan()
+            await self._flush()
+        await self._notify()
+        return None if p is None else str(p.proposal_id)
+
     async def flush_initial(self) -> None:
         async with self.lock:
             await self._flush()
+        if self.store_error is not None:
+            raise RuntimeError(f"the event store does not work: {self.store_error}")
+
+    async def control(self, speed: float | None, paused: bool | None) -> None:
+        """Simulation controls; pushed to every console, also when the clock stands still."""
+        if speed is not None:
+            self.speed = speed
+        if paused is not None:
+            self.paused = paused
+        await self._notify()
 
     async def _notify(self) -> None:
         for fn in list(self.listeners):
@@ -82,9 +128,18 @@ class Runtime:
     async def _loop(self) -> None:
         raise NotImplementedError
 
+    async def _run(self) -> None:
+        """Keep the loop going: one bad cycle must not freeze the picture for good."""
+        while True:
+            try:
+                await self._loop()
+            except Exception:
+                log.exception("the run loop failed; starting it again")
+                await asyncio.sleep(1.0)
+
     def start(self) -> None:
         if self._task is None:
-            self._task = asyncio.create_task(self._loop())
+            self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -94,8 +149,10 @@ class Runtime:
             self._task = None
 
     async def aclose(self) -> None:
-        """Stop the loop and release whatever feeds the core."""
+        """Stop the loop, write what is still queued, release whatever feeds the core."""
         await self.stop()
+        async with self.lock:
+            await self._flush()
 
     # --- views ----------------------------------------------------------------------
     def seabed(self) -> dict[str, Any]:
@@ -111,14 +168,20 @@ class Runtime:
         {"OBSERVATION_RECEIVED", "ESTIMATE_UPDATED", "TASK_UPSERTED", "COMMAND_UPDATED"}
     )
 
-    def _recent_events(self, limit: int = 60) -> list[dict[str, Any]]:
+    def _in_feed(self, e: Event) -> bool:
+        if e.type == ev.COMMAND_UPDATED:  # only the ones that went wrong
+            return e.payload["delivery"] in ("FAILED", "EXPIRED")
+        return e.type not in self._FEED_HIDDEN
+
+    def _recent_events(self) -> list[dict[str, Any]]:
         """The latest events worth showing an operator, oldest first."""
         out: list[dict[str, Any]] = []
-        for e in reversed(self.core.events):
-            if e.type in self._FEED_HIDDEN:
-                continue
+        for e in self._feed:
             p = e.payload
             detail = p.get("new") or p.get("decision") or p.get("reason") or p.get("silent_s")
+            if e.type == ev.COMMAND_UPDATED:
+                what = " ".join(filter(None, (p["type"], p["params"].get("task_id"))))
+                detail = f"{what}: {p['detail']}"
             out.append(
                 {
                     "seq": e.seq,
@@ -129,9 +192,6 @@ class Runtime:
                     "detail": None if detail is None else str(detail),
                 }
             )
-            if len(out) >= limit:
-                break
-        out.reverse()
         return out
 
     def snapshot(self, truth: bool = False) -> dict[str, Any]:
@@ -169,6 +229,7 @@ class Runtime:
             "seq": core.last_seq,
             "speed": self.speed,
             "paused": self.paused,
+            "store_error": self.store_error,
             "scenario": self.name,
             "mode": self.mode,
             "area": self.area,
@@ -195,6 +256,7 @@ class Runtime:
                             "type": c.type,
                             "task_id": c.params.get("task_id"),
                             "delivery": core.gate.commands.get(c.command_id, c).delivery,
+                            "detail": core.gate.commands.get(c.command_id, c).detail,
                         }
                         for c in p.commands
                     ],
@@ -252,13 +314,14 @@ class SimRuntime(Runtime):
 
     async def _loop(self) -> None:
         while True:
-            if self.paused or self.speed <= 0:
+            speed = self.speed  # may be changed from the API at any await below
+            if self.paused or speed <= 0:
                 await asyncio.sleep(0.1)
                 continue
             # aim for ~10 updates per real second; each covers speed/10 sim seconds
-            sim_chunk = max(self.step_s, self.speed / 10.0)
+            sim_chunk = max(self.step_s, speed / 10.0)
             await self.advance(sim_chunk)
-            await asyncio.sleep(sim_chunk / self.speed)
+            await asyncio.sleep(sim_chunk / speed)
 
     def seabed(self) -> dict[str, Any]:
         return depth_profile(self.scenario.area)

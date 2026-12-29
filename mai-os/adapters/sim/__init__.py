@@ -17,6 +17,7 @@ class SimAdapter:
         self.scenario = scenario
         self.world = scenario.world
         self._queue: asyncio.Queue[Observation] = asyncio.Queue()
+        self._listening = False
         self._failures = list(scenario.failures)
 
     async def connect(self) -> None:
@@ -28,11 +29,13 @@ class SimAdapter:
             _, asset = self._failures.pop(0)
             self.world.inject_failure(asset)
         obs = self.world.step(dt)
-        for o in obs:
-            self._queue.put_nowait(o)
+        if self._listening:  # otherwise nobody would ever empty the queue
+            for o in obs:
+                self._queue.put_nowait(o)
         return obs
 
     async def observations(self) -> AsyncIterator[Observation]:
+        self._listening = True
         while True:
             yield await self._queue.get()
 

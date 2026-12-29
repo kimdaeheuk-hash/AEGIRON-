@@ -24,7 +24,7 @@ Row = tuple[str, dict[str, float | str], dict[str, float]]
 ARMED_FLAG = 128  # MAV_MODE_FLAG_SAFETY_ARMED
 HEADING_UNKNOWN = 65535
 REACHED_MARGIN_M = 5.0  # waypoint radius; plus 3 sigma of position error (see _is_at)
-MIN_INTERVAL_S = {"position": 1.0, "speed": 1.0, "heading": 1.0, "depth": 1.0, "battery": 5.0}
+BATTERY_INTERVAL_S = 5.0  # it changes slowly: never more often than this
 
 
 def mode_name(heartbeat: Any) -> str:
@@ -36,6 +36,7 @@ def mode_name(heartbeat: Any) -> str:
 class Telemetry:
     def __init__(self, kind: str, frame: LocalFrame, nav_sigma_m: float = 3.0) -> None:
         self.kind = kind
+        self.report_interval_s = 1.0  # changed by SET_REPORT_INTERVAL
         self.frame = frame
         self.nav_sigma_m = nav_sigma_m
         self.plan = MissionPlan()
@@ -86,7 +87,8 @@ class Telemetry:
     # --- messages --------------------------------------------------------------------
     def _due(self, kind: str, t: float) -> bool:
         last = self._last_emit.get(kind)
-        if last is not None and t - last < MIN_INTERVAL_S[kind]:
+        interval = max(self.report_interval_s, BATTERY_INTERVAL_S if kind == "battery" else 0.0)
+        if last is not None and t - last < interval:
             return False
         self._last_emit[kind] = t
         return True
@@ -144,8 +146,9 @@ class Telemetry:
         return self._battery(int(msg.battery_remaining), t)
 
     def _on_mission_current(self, msg: Any, t: float) -> list[Row]:
+        changed = int(msg.seq) != self.current_seq  # the vehicle repeats it several times a second
         self.current_seq = int(msg.seq)
-        return [self.progress_row()]
+        return [self.progress_row()] if changed else []
 
     def _on_mission_item_reached(self, msg: Any, t: float) -> list[Row]:
         loc = self.plan.locate(int(msg.seq))

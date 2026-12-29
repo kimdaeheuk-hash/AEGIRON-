@@ -49,6 +49,7 @@ export type CommandRow = {
   type: string;
   task_id: string | null;
   delivery: string;
+  detail?: string;
 };
 
 export type ProposalRow = {
@@ -76,6 +77,7 @@ export interface Snapshot {
   paused: boolean;
   scenario: string;
   mode: 'sim' | 'live';
+  store_error?: string | null;
   area: {e_min: number; e_max: number; n_min: number; n_max: number};
   coverage: {station_e: number; station_n: number; range_m: Record<string, number>};
   assets: AssetRow[];
@@ -153,11 +155,13 @@ export function useLive(token: string, truth: boolean) {
       ws = new WebSocket(
         `${proto}://${location.host}/ws?token=${encodeURIComponent(token)}${truth ? '&truth=true' : ''}`,
       );
-      ws.onopen = () => setConnected(true);
-      ws.onmessage = (m) => setSnap(JSON.parse(m.data as string) as Snapshot);
+      // a socket being replaced (role change) closes late: it must not mark the new one offline
+      ws.onopen = () => !closed && setConnected(true);
+      ws.onmessage = (m) => !closed && setSnap(JSON.parse(m.data as string) as Snapshot);
       ws.onclose = () => {
+        if (closed) return;
         setConnected(false);
-        if (!closed) timer = setTimeout(open, 1000);
+        timer = setTimeout(open, 1000);
       };
     };
     open();
@@ -190,7 +194,7 @@ export function useReplay(token: string, seq: number | null) {
       latest.current++; // drop any answer still in flight
       return;
     }
-    const h = setTimeout(() => void load(seq), 120);
+    const h = setTimeout(() => load(seq).catch(() => undefined), 120);
     return () => clearTimeout(h);
   }, [seq, load]);
 

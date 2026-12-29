@@ -219,6 +219,18 @@ function commandSummary(p: ProposalRow): string {
   return [...by].map(([k, n]) => `${k} ×${n}`).join(' · ');
 }
 
+/** Commands of the latest approved proposal that never took effect, one line per vehicle. */
+function commandProblems(proposals: ProposalRow[]): string[] {
+  const last = proposals.filter((p) => p.status === 'APPROVED').at(-1);
+  const by = new Map<string, number>();
+  for (const c of last?.commands ?? []) {
+    if (c.delivery !== 'FAILED' && c.delivery !== 'EXPIRED') continue;
+    const k = `${c.target} 명령 ${c.delivery === 'FAILED' ? '거부' : '만료'}: ${c.detail || '이유 없음'}`;
+    by.set(k, (by.get(k) ?? 0) + 1);
+  }
+  return [...by].map(([k, n]) => (n > 1 ? `${k} (${n}건)` : k));
+}
+
 function SignalBars({tone, bars}: {tone: string; bars: number}) {
   return (
     <span className="sig" data-s={tone} aria-hidden="true">
@@ -237,12 +249,16 @@ export function RosterPanel(props: {
   role: Role;
   busy: string | null;
   error: string | null;
+  onRepropose: () => void;
   onDecide: (id: string, decision: 'APPROVE' | 'REJECT') => void;
 }) {
-  const {snap, colors, selected, onSelect, role, busy, error, onDecide} = props;
+  const {snap, colors, selected, onSelect, role, busy, error, onRepropose, onDecide} = props;
   const proposals = snap?.proposals ?? [];
   const open = proposals.filter((p) => p.status === 'OPEN');
   const closed = proposals.filter((p) => p.status !== 'OPEN').slice(-3).reverse();
+  const problems = commandProblems(proposals);
+  // lanes nobody was given: the plan was rejected or timed out
+  const unplanned = open.length === 0 && (snap?.tasks ?? []).some((t) => t.status === 'PLANNED');
   const canAct = role !== 'viewer';
   const events: EventRow[] = snap?.events ?? [];
 
@@ -257,6 +273,11 @@ export function RosterPanel(props: {
         {error ? <p className="err">{error}</p> : null}
         <div className="inbox">
           {open.length === 0 ? <p className="empty">승인 대기 중인 제안이 없습니다</p> : null}
+          {unplanned ? (
+            <button className="pri" disabled={!canAct || busy === 'plan'} onClick={onRepropose}>
+              배정 안 된 측선 다시 제안
+            </button>
+          ) : null}
           {open.map((p) => (
             <article className="prop" key={p.proposal_id}>
               <h3>{p.reason}</h3>
@@ -278,6 +299,15 @@ export function RosterPanel(props: {
             </article>
           ))}
         </div>
+        {problems.length ? (
+          <div role="status">
+            {problems.map((c) => (
+              <p className="err" key={c}>
+                {c}
+              </p>
+            ))}
+          </div>
+        ) : null}
         {closed.length ? (
           <>
             <div className="sec">

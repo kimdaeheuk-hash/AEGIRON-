@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from maios.schema.models import Observation, Vec2, Vec3
 from maios.state.params import StateParams
 
+UNDER_WAY_MPS = 0.5  # an idle vehicle reporting less than this is only drifting
 MOVING = ("TRANSIT", "ACTIVE", "HOME")
 
 
@@ -104,7 +105,9 @@ class DeadReckoning:
         e0, n0, u0 = self.fix
         dist = self.speed_mps * dt
         path = self.path(lanes)
-        if self.kind == "BUOY" or self.state in ("IDLE", "HOLD") or dist == 0:
+        # IDLE means "not on a mission", not "standing still": it may be driven by hand
+        still = self.state == "HOLD" or (self.state == "IDLE" and self.speed_mps < UNDER_WAY_MPS)
+        if self.kind == "BUOY" or still or dist == 0:
             e, n = e0, n0
         elif path is not None:
             e, n = walk((e0, n0), path, dist)

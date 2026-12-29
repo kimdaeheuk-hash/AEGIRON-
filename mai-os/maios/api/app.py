@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import time
 import uuid
@@ -37,6 +38,7 @@ from maios.audit.store import PostgresEventStore
 from maios.command.gate import DecisionError
 from maios.runtime import Runtime, SimRuntime
 
+log = logging.getLogger("maios.api")
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCENARIO = ROOT / "scenarios" / "auv2_failure.yaml"
 CONSOLE_DIST = Path(os.environ.get("MAIOS_CONSOLE_DIST", ROOT / "console" / "dist"))
@@ -167,11 +169,11 @@ def create_app(
         return {"user": user.name, "role": user.role}
 
     @app.get("/api/state")
-    def state(rt: Rt, user: Authed, truth: bool = False) -> dict[str, Any]:
+    async def state(rt: Rt, user: Authed, truth: bool = False) -> dict[str, Any]:
         return rt.snapshot(truth=truth)
 
     @app.get("/api/seabed")
-    def seabed(rt: Rt, user: Authed) -> dict[str, Any]:
+    async def seabed(rt: Rt, user: Authed) -> dict[str, Any]:
         return rt.seabed()
 
     @app.get("/api/events")
@@ -189,7 +191,8 @@ def create_app(
         rt: Rt, user: Authed, until_seq: Annotated[int, Query(ge=0)]
     ) -> dict[str, Any]:
         evs = await rt.store.read(1, until_seq)
-        return replay_view(replay(evs))
+        # a long log takes a while: not on the loop that keeps the run going
+        return replay_view(await asyncio.to_thread(replay, evs))
 
     @app.post("/api/proposals/{proposal_id}/decision")
     async def decide(
@@ -207,16 +210,19 @@ def create_app(
     async def reassign(asset_id: str, rt: Rt, user: Operator) -> dict[str, str | None]:
         if asset_id not in rt.core.assets:
             raise HTTPException(status_code=404, detail="unknown asset")
-        return {"proposal_id": await rt.reassign_orphans(asset_id)}
+        pid = await rt.reassign_orphans(asset_id)
+        return {"proposal_id": pid, "why_not": None if pid else rt.core.why_no_takeover(asset_id)}
+
+    @app.post("/api/plan/propose")
+    async def propose_plan(rt: Rt, user: Operator) -> dict[str, str | None]:
+        """Offer the survey plan again after it was rejected or timed out."""
+        return {"proposal_id": await rt.repropose_plan()}
 
     @app.post("/api/sim/control")
-    def control(body: ControlBody, rt: Rt, user: Operator) -> dict[str, Any]:
+    async def control(body: ControlBody, rt: Rt, user: Operator) -> dict[str, Any]:
         if rt.mode != "sim":
             raise HTTPException(status_code=409, detail="a live run has no simulation controls")
-        if body.speed is not None:
-            rt.speed = body.speed
-        if body.paused is not None:
-            rt.paused = body.paused
+        await rt.control(body.speed, body.paused)
         return {"speed": rt.speed, "paused": rt.paused}
 
     @app.websocket("/ws")
@@ -231,18 +237,31 @@ def create_app(
         async def on_change() -> None:
             changed.set()
 
-        rt.listeners.add(on_change)
-        try:
+        async def push() -> None:
             await socket.send_json(rt.snapshot(truth=truth))
             while True:
                 await changed.wait()
                 changed.clear()
                 await socket.send_json(rt.snapshot(truth=truth))
                 await asyncio.sleep(0.2)  # at most ~5 updates per second
-        except (WebSocketDisconnect, RuntimeError):
-            pass
+
+        async def until_closed() -> None:
+            while (await socket.receive())["type"] != "websocket.disconnect":
+                pass  # the console sends nothing; reading is how a closed socket shows
+
+        rt.listeners.add(on_change)
+        tasks = [asyncio.create_task(push()), asyncio.create_task(until_closed())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             rt.listeners.discard(on_change)
+            for task in tasks:
+                task.cancel()
+            for r in await asyncio.gather(*tasks, return_exceptions=True):
+                if isinstance(r, Exception) and not isinstance(
+                    r, (WebSocketDisconnect, RuntimeError)
+                ):
+                    log.error("websocket failed", exc_info=r)
 
     if CONSOLE_DIST.is_dir():
         app.mount("/", StaticFiles(directory=CONSOLE_DIST, html=True), name="console")

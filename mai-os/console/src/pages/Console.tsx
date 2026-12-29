@@ -9,13 +9,20 @@ import {AssetPanel, PlanPanel, RosterPanel, TopBar} from '../hud';
 import {fmtT, unitColors} from '../labels';
 import Scene3D from '../Scene3D';
 
+const WHY_NOT: Record<string, string> = {
+  OPEN: '이미 승인함에 이 기체의 재배정 제안이 있습니다.',
+  NO_CANDIDATE: '넘겨받을 기체가 없습니다. 통신되는 기체가 생기면 자동으로 제안합니다.',
+  NO_LANES: '재배정할 측선이 없습니다.',
+};
+
 export default function Console() {
   const [role, setRole] = useState<Role>('operator');
   const token = DEMO_TOKENS[role];
   const [showTruth, setShowTruth] = useState(false);
   const {snap, connected} = useLive(token, showTruth);
   const [seabed, setSeabed] = useState<Seabed | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
+  // undefined = nothing chosen yet, null = the operator closed the selection
+  const [picked, setPicked] = useState<string | null | undefined>(undefined);
   const [replaySeq, setReplaySeq] = useState<number | null>(null);
   const replay = useReplay(token, replaySeq);
   const [busy, setBusy] = useState<string | null>(null);
@@ -23,7 +30,10 @@ export default function Console() {
   const [notice, setNotice] = useState<string | null>(null);
   const [acked, setAcked] = useState<string[]>([]);
 
+  // the chart is needed for the seabed and the lanes: ask again after a failed start
+  const haveSeabed = seabed !== null;
   useEffect(() => {
+    if (!connected || haveSeabed) return;
     let alive = true;
     api<Seabed>(token, '/api/seabed')
       .then((s) => alive && setSeabed(s))
@@ -31,15 +41,23 @@ export default function Console() {
     return () => {
       alive = false;
     };
-  }, [token]);
+  }, [token, connected, haveSeabed]);
 
   const colors = useMemo(() => unitColors((snap?.assets ?? []).map((a) => a.asset_id)), [snap?.assets]);
 
   // default selection: the first unit, until the operator picks another
-  const selected = picked ?? snap?.assets[0]?.asset_id ?? null;
+  const selected = picked === undefined ? (snap?.assets[0]?.asset_id ?? null) : picked;
   const asset = snap?.assets.find((a) => a.asset_id === selected) ?? null;
 
-  const lost = snap?.assets.filter((a) => a.freshness === 'LOST_SUSPECT' && !acked.includes(a.asset_id)) ?? [];
+  // "seen" holds for one loss only: a vehicle that came back and is lost again alarms again
+  const lostNow = snap?.assets.filter((a) => a.freshness === 'LOST_SUSPECT').map((a) => a.asset_id) ?? [];
+  if (snap && acked.some((id) => !lostNow.includes(id))) setAcked(acked.filter((id) => lostNow.includes(id)));
+  const lost = lostNow.filter((id) => !acked.includes(id));
+
+  const select = useCallback((id: string | null) => {
+    setPicked(id);
+    setNotice(null); // it was about the unit selected before
+  }, []);
 
   const decide = useCallback(
     async (id: string, decision: 'APPROVE' | 'REJECT') => {
@@ -67,8 +85,8 @@ export default function Console() {
       setBusy(`reassign:${assetId}`);
       setNotice(null);
       try {
-        const r = await api<{proposal_id: string | null}>(token, `/api/assets/${assetId}/reassign`, {method: 'POST'});
-        setNotice(r.proposal_id ? '재배정 제안을 승인함에 올렸습니다.' : '재배정할 측선이 없습니다.');
+        const r = await api<{proposal_id: string | null; why_not: string | null}>(token, `/api/assets/${assetId}/reassign`, {method: 'POST'});
+        setNotice(r.proposal_id ? '재배정 제안을 승인함에 올렸습니다.' : (WHY_NOT[r.why_not ?? ''] ?? WHY_NOT.NO_LANES));
       } catch (e) {
         setNotice(e instanceof ApiError ? `처리할 수 없음: ${e.message}` : '서버에 연결할 수 없습니다');
       } finally {
@@ -77,6 +95,18 @@ export default function Console() {
     },
     [token],
   );
+
+  const repropose = useCallback(async () => {
+    setBusy('plan');
+    setError(null);
+    try {
+      await api(token, '/api/plan/propose', {method: 'POST'});
+    } catch (e) {
+      setError(e instanceof ApiError ? `처리할 수 없음: ${e.message}` : '서버에 연결할 수 없습니다');
+    } finally {
+      setBusy(null);
+    }
+  }, [token]);
 
   const control = async (body: {speed?: number; paused?: boolean}): Promise<void> => {
     try {
@@ -97,16 +127,16 @@ export default function Console() {
         showTruth={showTruth}
         selected={selected}
         colors={colors}
-        onSelect={setPicked}
+        onSelect={select}
       />
       <div className={`alert ${lost.length ? 'on' : ''}`} role="alert">
         {lost.length ? (
           <>
             <b>COMMS LOST</b>
-            {lost.map((a) => a.asset_id).join(', ')} 두절 의심 · {fmtT(snap?.t ?? 0)}
+            {lost.join(', ')} 두절 의심 · {fmtT(snap?.t ?? 0)}
             <div style={{marginTop: 8, display: 'flex', gap: 8}}>
-              <button onClick={() => setPicked(lost[0].asset_id)}>기체 보기</button>
-              <button onClick={() => setAcked((x) => [...x, ...lost.map((a) => a.asset_id)])}>확인</button>
+              <button onClick={() => select(lost[0])}>기체 보기</button>
+              <button onClick={() => setAcked((x) => [...x, ...lost])}>확인</button>
             </div>
           </>
         ) : null}
@@ -131,17 +161,18 @@ export default function Console() {
         snap={snap}
         colors={colors}
         selected={selected}
-        onSelect={setPicked}
+        onSelect={select}
         role={role}
         busy={busy}
-        error={error}
+        error={error ?? (snap?.store_error ? `기록 저장 실패 (운용은 계속됩니다): ${snap.store_error}` : null)}
+        onRepropose={() => void repropose()}
         onDecide={(id, d) => void decide(id, d)}
       />
       <PlanPanel
         tasks={tasks}
         colors={colors}
         selected={selected}
-        onSelect={setPicked}
+        onSelect={select}
         snap={snap}
         canControl={role !== 'viewer'}
         onControl={(b) => void control(b)}

@@ -16,6 +16,7 @@ class DeliveryResult(BaseModel):
     status: Literal["SENT", "UNREACHABLE", "FAILED", "EXPIRED"]
     t: float
     detail: str = ""
+    permanent: bool = False  # FAILED for good (e.g. unsupported): trying again cannot help
 
 
 class Capabilities(BaseModel):

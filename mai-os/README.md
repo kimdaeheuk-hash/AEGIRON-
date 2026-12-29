@@ -37,7 +37,7 @@ node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테�
 |---|---|
 | `MAIOS_SCENARIO` | 시나리오 파일 (기본 `scenarios/auv2_failure.yaml`) |
 | `MAIOS_DATABASE_URL` | 있으면 이벤트를 PostgreSQL에 기록한다. 서버를 띄울 때마다 새 스키마(`run_날짜_시각`)를 쓴다 |
-| `MAIOS_USERS` | `이름:권한:토큰` 목록. 기본값은 **로컬 시연용** 계정(열람·운용자·감독자) — 배포 시 반드시 바꾼다 |
+| `MAIOS_USERS` | `이름:권한:토큰` 목록 (토큰이 비었거나 겹치면 서버가 뜨지 않는다). 기본값은 **로컬 시연용** 계정(열람·운용자·감독자) — 배포 시 반드시 바꾼다 |
 | `MAIOS_CONSOLE_DIST` | 콘솔 빌드 위치 |
 | `MAIOS_LIVE_CONFIG` | 있으면 시뮬레이터 대신 **MAVLink 기체**로 운용한다 (아래 M6). 예: `scenarios/live_sitl.yaml` |
 
@@ -55,6 +55,7 @@ node console/e2e/smoke.mjs http://localhost:8000   # 브라우저 스모크 테�
 | `GET /api/seabed` | 열람 | 해저 지형 격자 (3D용) |
 | `POST /api/proposals/{id}/decision` | 운용자 이상 | `{decision: APPROVE\|REJECT, seen_state_ref}`. 위험도별 결정 권한은 명령 게이트가 다시 검사한다 (409) |
 | `POST /api/assets/{id}/reassign` | 운용자 이상 | 해당 기체의 남은 측선을 다른 기체에 넘기는 제안 만들기 |
+| `POST /api/plan/propose` | 운용자 이상 | 초기 배정이 반려되거나 만료됐을 때 배정 안 된 측선을 다시 제안 |
 | `POST /api/sim/control` | 운용자 이상 | `{speed, paused}` |
 | `WS /ws` | 열람 | 약 5 Hz로 `state` 전송 |
 
@@ -110,9 +111,14 @@ python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
 | 승인된 `ASSIGN_TASK`/`CANCEL_TASK` | `MISSION_COUNT` → `MISSION_ITEM_INT` → `MISSION_ACK` 로 **미션 전체를 다시 업로드** |
 | `HOLD`, `RETURN_HOME` | `DO_SET_MODE` (HOLD 또는 Sub의 POSHOLD, RTL). ArduSub에는 RTL이 없어 `RETURN_HOME`은 실패로 남는다 |
 
-- 명령은 기체가 **실제로 받아들였을 때만** ACKED가 된다. 업로드가 거부되거나 응답이 없으면 SENT에 머물고 `adapter.failures()`에 남는다.
+- 명령은 기체가 **실제로 받아들였을 때만** ACKED가 된다. 기체가 거부하면 사유와 함께 **FAILED**가 되어 승인함과 이벤트 목록에 보인다.
+  전달 중에 연결이 끊기거나 조용해진 명령은 다시 들릴 때 재시도하고, 유효 시간이 지나면 EXPIRED가 된다.
+- 기체가 받지 못한 측선(FAILED, EXPIRED)은 "담당 없음"이 되고 다시 제안된다. 승인 없이는 다시 나가지 않는다.
+- **운용자의 정지(`HOLD`, `RETURN_HOME`)는 유지된다.** 그 뒤에 계획이 바뀌면 업로드만 하고 출발하지 않는다.
+  조종기나 지상국에서 AUTO로 바꾸면 풀린다. 측선 취소 때문에 멈춰 있던 기체가 출발하는 일도 없다.
+- 같은 시스템 번호를 쓰는 짐벌, 보조 컴퓨터의 메시지는 무시한다 (`component_id`의 자동조종장치만 듣는다).
 - **시동·AUTO 전환은 자동으로 하지 않는다.** 기체 설정에 `auto_start: true`를 줘야 업로드 직후 시동을 걸고 AUTO로 바꾼다.
-- ArduPilot의 사전 점검(pre-arm)이 시동을 거부하면 `adapter.failures()`에 기체가 준 사유가 남는다
+- ArduPilot의 사전 점검(pre-arm)이 시동을 거부하면 이벤트 목록에 기체가 준 사유가 보인다
   (예: `auto_start: the vehicle refused to arm: PreArm: 3D Accel calibration needed`). 미션 업로드는 이미 끝난 뒤라 명령은 ACKED다.
   기본 파라미터 없이 띄운 SITL은 가속도계 보정이 없어 이 점검에 걸린다: `MAV_CMD_PREFLIGHT_CALIBRATION`(param5=4)로 한 번 보정하거나
   ArduPilot의 `Tools/autotest/default_params/rover.parm`을 `--defaults`로 준다.
@@ -121,7 +127,7 @@ python -m sim.mavlink_fake --connection udpout:127.0.0.1:14550 --start 0,-120
 - ArduSub는 시동이 꺼지는 순간(통신 두절 안전장치 등) 남은 웨이포인트를 전부 "도달"로 보고한다. 그래서 도달 보고만으로는 측선을 완료로 치지 않는다.
 - SITL을 `--speedup 5`처럼 빠르게 돌리면 1초마다 보내는 하트비트가 기체 시간으로 5초 간격이 되어 이 안전장치가 걸린다. 2배속 이하로 쓴다.
 - 기체 연결(TCP 등)이 끊기거나 아직 없으면 1초 간격으로 계속 다시 연결한다.
-- `adapter.failures()`는 아직 서버 로그에만 보이고 콘솔 화면에는 나오지 않는다.
+- 이벤트 저장소(PostgreSQL)가 끊겨도 운용은 계속된다. 못 쓴 이벤트는 순서대로 기다렸다가 복구되면 저장되고, 그동안 콘솔에 표시된다.
 - 하트비트가 5초 없으면 명령은 UNREACHABLE이 되어 대기하고, 다시 들리면 전달된다. 상태는 기존 규칙대로 STALE → LOST_SUSPECT/OUT_OF_RANGE 로 바뀐다.
 - 실시간 모드에는 배속, 일시정지, 시뮬레이터 실제 위치가 없다 (`POST /api/sim/control`은 409).
 - 해저 지형은 아직 연결하지 않아 콘솔은 평평한 바닥(`flat_depth_m`)을 그린다.
