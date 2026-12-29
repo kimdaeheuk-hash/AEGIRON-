@@ -54,6 +54,9 @@ class SimVehicle:
     def accept(self, cmd: Command, t: float) -> None:
         p = cmd.params
         if cmd.type == "ASSIGN_TASK":
+            if any(q.task_id == str(p["task_id"]) for q in self.queue):
+                self._acks.append(str(cmd.command_id))  # it has this lane already
+                return
             was_empty = not self.queue
             self.queue.append(SimTask(str(p["task_id"]), [tuple(x) for x in p["lane"]]))
             # an idle vehicle, or one heading home only because its plan ended, starts

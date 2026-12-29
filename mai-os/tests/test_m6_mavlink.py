@@ -295,7 +295,8 @@ async def test_a_denied_mission_is_never_acked_and_is_reported() -> None:
             cmd("USV-1", "ASSIGN_TASK", task_id="L1", lane=[[0.0, 0.0], [10.0, 0.0]])
         )
         await eventually(lambda: bool(r.adapter.failures()))
-        assert r.kinds("ack") == [] and "mission upload failed" in r.adapter.failures()["USV-1"][0]
+        assert [o.value["result"] for o in r.kinds("ack")] == ["FAILED"]  # a refusal, not an ack
+        assert "mission upload failed" in r.adapter.failures()["USV-1"][0]
     finally:
         r.vehicle.stop()
         await r.adapter.close()

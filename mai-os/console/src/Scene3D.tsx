@@ -210,7 +210,7 @@ interface Ctx {
 }
 
 function buildWorld(ctx: Ctx, snap: Snapshot, sb: Seabed) {
-  ctx.world.clear();
+  clearGroup(ctx.world);
   ctx.world.add(makeSeabed(sb));
 
   const w = (sb.ne - 1) * sb.step * S;
@@ -309,13 +309,24 @@ function laneColor(status: TaskStatus, unit: THREE.Color): {color: THREE.Color; 
   }
 }
 
+/** Remove everything in a group and free its GPU memory (shared textures stay). */
+function clearGroup(g: THREE.Group) {
+  g.traverse((o) => {
+    const m = o as THREE.Mesh;
+    m.geometry?.dispose();
+    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+    for (const x of Array.isArray(mat) ? mat : mat ? [mat] : []) x.dispose();
+  });
+  g.clear();
+}
+
 function buildLanes(
   ctx: Ctx,
   tasks: {task_id: string; assignee: string | null; status: TaskStatus; lane?: number[][]}[],
   sb: Seabed,
   colors: Map<string, string>,
 ) {
-  ctx.lanes.clear();
+  clearGroup(ctx.lanes);
   for (const t of tasks) {
     if (!t.lane || t.lane.length < 2) continue;
     const [a, b] = [t.lane[0], t.lane[t.lane.length - 1]];
@@ -403,6 +414,7 @@ function makeVehicle(a: {asset_id: string; kind: string}, color: string, ctx: Ct
     new THREE.LineBasicMaterial({color: 0x2ff3ff, transparent: true, opacity: 0.38}),
   );
   link.visible = false;
+  link.frustumCulled = false; // its points move, the cached bounds would not
   ctx.scene.add(group, trail, ghost, link);
   return {group, body, glow, halo, ring, select, beam, surface, trail, trailPts: [], ghost, link, curve: null, card: new THREE.Vector3()};
 }
@@ -654,7 +666,8 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
       v.ring.scale.set(rr, 1, rr);
       v.beam.scale.y = -p.y;
       v.surface.position.y = -p.y;
-      const heading = assetById.get(r.id)?.heading_deg;
+      // the replay view has no heading or battery: do not show today's in yesterday's picture
+      const heading = replay ? null : assetById.get(r.id)?.heading_deg;
       if (heading != null) v.group.rotation.y = -THREE.MathUtils.degToRad(heading);
 
       // acoustic link from the station while the vehicle is heard
@@ -678,7 +691,9 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
         if (!last || last.distanceTo(p) > 0.4) {
           v.trailPts.push(p.clone());
           if (v.trailPts.length > 400) v.trailPts.shift();
-          v.trail.geometry.setFromPoints(v.trailPts);
+          // a geometry keeps the length it was first given: a longer trail needs a new one
+          v.trail.geometry.dispose();
+          v.trail.geometry = new THREE.BufferGeometry().setFromPoints(v.trailPts);
         }
       }
       const truth = snap.sim_truth?.[r.id];
@@ -731,7 +746,7 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
               </b>
               <span className="cs">{f.label}</span>
               <span className="cb">
-                <i style={{width: `${Math.max(0, Math.min(100, a?.battery_pct ?? 0))}%`, display: 'block'}} />
+                <i style={{width: `${Math.max(0, Math.min(100, (replay ? null : a?.battery_pct) ?? 0))}%`, display: 'block'}} />
               </span>
             </button>
           );

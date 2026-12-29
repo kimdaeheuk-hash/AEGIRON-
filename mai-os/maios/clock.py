@@ -23,6 +23,13 @@ class WallClock:
         return time.time()
 
 
+class MonotonicClock:
+    """Seconds that only ever go forward: a corrected system clock (NTP) does not move it."""
+
+    def now(self) -> float:
+        return time.monotonic()
+
+
 class SimClock:
     """Manually advanced clock for simulation, replay and tests."""
 
@@ -48,7 +55,7 @@ class ElapsedClock:
     """Real time as seconds since this clock was created (the mission clock of a live run)."""
 
     def __init__(self, base: Clock | None = None) -> None:
-        self._base: Clock = base or WallClock()
+        self._base: Clock = base or MonotonicClock()
         self._t0 = self._base.now()
 
     def now(self) -> float:

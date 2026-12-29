@@ -25,7 +25,7 @@ class Scenario:
 
 
 def load_scenario(path: str | Path, seed: int | None = None) -> Scenario:
-    raw: dict[str, Any] = yaml.safe_load(Path(path).read_text())
+    raw: dict[str, Any] = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     comms = CommsConfig(**raw.get("comms", {}))
     w = SimWorld(seed=int(seed if seed is not None else raw.get("seed", 1)), comms=comms)
     cur = raw.get("current", {})

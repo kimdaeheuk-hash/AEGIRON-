@@ -49,6 +49,11 @@
           ],
           "title": "Delivery",
           "type": "string"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
         }
       },
       "required": [

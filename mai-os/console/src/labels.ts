@@ -37,6 +37,8 @@ export const EVENT_LABEL: Record<string, {text: string; tone: Tone}> = {
   PROPOSAL_CREATED: {text: '제안 생성', tone: 'warn'},
   PROPOSAL_DECIDED: {text: '제안 처리', tone: 'ok'},
   PROPOSAL_UPDATED: {text: '제안 갱신', tone: 'dim'},
+  COMMAND_UPDATED: {text: '명령 실패', tone: 'bad'},
+  VEHICLE_PROBLEM: {text: '기체 문제', tone: 'bad'},
   INPUT_REJECTED: {text: '입력 거부', tone: 'bad'},
 };
 

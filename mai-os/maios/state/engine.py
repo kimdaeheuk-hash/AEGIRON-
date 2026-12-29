@@ -14,6 +14,7 @@ Freshness rule (docs/mai-os/02-architecture.md §4):
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -23,6 +24,13 @@ from maios.state.estimator import DeadReckoning
 from maios.state.params import Coverage, StateParams
 
 EngineEvent = tuple[str, dict[str, Any]]
+
+
+def _check_finite(o: Observation) -> None:
+    """NaN or infinity from a sensor must not reach the estimate or the event log."""
+    for name, v in [*o.value.items(), *o.sigma.items()]:
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ValueError(f"{name} is {v}")
 
 
 @dataclass
@@ -88,6 +96,7 @@ class StateEngine:
         for o in due:
             tr = self.tracks[o.asset_id]
             try:
+                _check_finite(o)
                 tr.dr.update(o)
             except (KeyError, ValueError, TypeError) as exc:
                 # a malformed message must not stop the loop; record it and move on
@@ -103,7 +112,8 @@ class StateEngine:
                     )
                 )
                 continue
-            tr.last_values[o.kind] = dict(o.value)
+            if o.t_observed >= tr.dr.applied_t.get(o.kind, o.t_observed):  # not a late old one
+                tr.last_values[o.kind] = dict(o.value)
             tr.last_contact_t = max(tr.last_contact_t or o.t_received, o.t_received)
             tr.in_cov_silent_s = 0.0
             tr.dirty = True

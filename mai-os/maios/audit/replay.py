@@ -91,6 +91,10 @@ def _fresh(w: WorldView, e: Event) -> None:
         w.lost.pop(aid, None)
 
 
+def _note(w: WorldView, e: Event) -> None:
+    """Recorded for the audit trail and the feed; changes nothing in the view."""
+
+
 def _rejected_input(w: WorldView, e: Event) -> None:
     w.rejected_inputs += 1
 
@@ -136,6 +140,7 @@ REDUCERS: dict[str, Reducer] = {
     ev.FRESHNESS_CHANGED: _fresh,
     ev.LOST_SUSPECTED: _lost,
     ev.INPUT_REJECTED: _rejected_input,
+    ev.VEHICLE_PROBLEM: _note,
     ev.TASK_UPSERTED: _task,
     ev.PROPOSAL_CREATED: _proposal,
     ev.PROPOSAL_UPDATED: _proposal,

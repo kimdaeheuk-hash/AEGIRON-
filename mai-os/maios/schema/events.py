@@ -10,4 +10,5 @@ PROPOSAL_CREATED = "PROPOSAL_CREATED"  # payload: Proposal
 PROPOSAL_DECIDED = "PROPOSAL_DECIDED"  # payload: Approval
 COMMAND_UPDATED = "COMMAND_UPDATED"  # payload: Command
 PROPOSAL_UPDATED = "PROPOSAL_UPDATED"  # payload: Proposal (status change, e.g. EXPIRED)
+VEHICLE_PROBLEM = "VEHICLE_PROBLEM"  # payload: {asset_id, reason}, e.g. it refused to arm
 INPUT_REJECTED = "INPUT_REJECTED"  # payload: {asset_id, kind, reason, obs_id}

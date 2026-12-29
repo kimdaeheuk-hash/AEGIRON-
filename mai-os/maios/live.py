@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,8 +23,6 @@ from maios.runtime import Runtime, depth_profile
 from maios.schema.models import Asset
 from maios.state.params import Coverage
 
-log = logging.getLogger("maios.live")
-
 
 @dataclass(frozen=True)
 class LiveConfig:
@@ -40,6 +37,13 @@ class LiveConfig:
     lane_spacing_m: float = 60.0
     surveyors: list[str] = field(default_factory=list)
     flat_depth_m: float = 30.0  # the console draws a flat bottom: no chart is loaded
+
+    def __post_init__(self) -> None:
+        ids = [v.asset_id for v in self.vehicles]
+        if twice := sorted({a for a in ids if ids.count(a) > 1}):
+            raise ValueError(f"asset_id used more than once: {', '.join(twice)}")
+        if unknown := sorted(set(self.surveyors) - set(ids)):
+            raise ValueError(f"surveyors without a vehicle: {', '.join(unknown)}")
 
 
 def load_live_config(path: str | Path) -> LiveConfig:
@@ -90,7 +94,6 @@ class LiveRuntime(Runtime):
             station_e=cfg.station[0], station_n=cfg.station[1], range_m=dict(cfg.range_m)
         )
         self.core = self._make_core(cov, self.adapter)
-        self.link_error: str | None = None
         for v in cfg.vehicles:
             self.core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="mavlink"))
         if cfg.area is not None and cfg.surveyors:
@@ -102,24 +105,19 @@ class LiveRuntime(Runtime):
             for o in self.adapter.drain():
                 self.core.ingest(o)
             self.core.tick(self.clock.now())
+            for asset_id, reason in self.adapter.drain_problems():
+                self.core.report_problem(asset_id, reason)
             await self._flush()
         await self._notify()
 
     async def _loop(self) -> None:
-        while not self.adapter.links:
-            try:
-                await self.adapter.connect()
-                self.link_error = None
-            except Exception as exc:  # port busy, device missing, ...: keep trying
-                self.link_error = f"{type(exc).__name__}: {exc}"
-                log.warning("MAVLink connect failed: %s", self.link_error)
-                await asyncio.sleep(5.0)
+        await self.adapter.connect()  # each link opens, and reopens, its own connection
         while True:
             await self.pump()
             await asyncio.sleep(self.tick_s)
 
     async def aclose(self) -> None:
-        await self.stop()
+        await super().aclose()
         with contextlib.suppress(Exception):
             await self.adapter.close()
 

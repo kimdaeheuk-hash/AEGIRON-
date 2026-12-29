@@ -25,9 +25,11 @@ def load_users(spec: str | None = None) -> dict[str, User]:
     raw = spec if spec is not None else os.environ.get("MAIOS_USERS", DEMO_USERS)
     users: dict[str, User] = {}
     for entry in filter(None, (e.strip() for e in raw.split(","))):
-        name, role, token = entry.split(":", 2)
+        name, role, token = (entry.split(":", 2) + ["", ""])[:3]
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r} for user {name!r}")
+        if not token or token in users:  # an empty token would let anyone in
+            raise ValueError(f"user {name!r} needs a token of its own")
         users[token] = User(name, role)
     return users
 

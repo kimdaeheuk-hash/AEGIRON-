@@ -23,6 +23,9 @@ IdFactory = Callable[[], uuid.UUID]
 NEEDS_APPROVAL: frozenset[RiskLevel] = frozenset({"L2", "L3"})
 
 
+NOT_REACHED = "유효 시간 안에 기체에 전달하지 못함"
+
+
 class DecisionError(PermissionError):
     """Raised for a decision on a closed proposal or by a role not allowed to make it."""
 
@@ -34,6 +37,7 @@ class CommandGate:
     proposals: dict[uuid.UUID, Proposal] = field(default_factory=dict)
     queues: dict[str, list[Command]] = field(default_factory=dict)
     commands: dict[uuid.UUID, Command] = field(default_factory=dict)
+    _undelivered: list[Command] = field(default_factory=list)  # EXPIRED/FAILED, not yet taken
 
     # --- proposals -----------------------------------------------------------
     def propose(self, p: Proposal) -> Proposal:
@@ -87,9 +91,11 @@ class CommandGate:
             self.emit(ev.COMMAND_UPDATED, "system", c.model_dump(mode="json"))
 
     # --- delivery ------------------------------------------------------------
-    def _set(self, c: Command, delivery: str) -> Command:
-        c = c.model_copy(update={"delivery": delivery})
+    def _set(self, c: Command, delivery: str, detail: str = "") -> Command:
+        c = c.model_copy(update={"delivery": delivery, "detail": detail})
         self.commands[c.command_id] = c
+        if delivery in ("EXPIRED", "FAILED"):
+            self._undelivered.append(c)
         self.emit(ev.COMMAND_UPDATED, "system", c.model_dump(mode="json"))
         return c
 
@@ -100,13 +106,15 @@ class CommandGate:
             if self.commands[c.command_id].delivery != "QUEUED":
                 continue  # already acknowledged through another path: never resend
             if t > c.expires_t:
-                self._set(c, "EXPIRED")
+                self._set(c, "EXPIRED", NOT_REACHED)
                 continue
             result = link.send_now(c)
             if result.status == "SENT":
                 self._set(c, "SENT")
             elif result.status == "EXPIRED":
-                self._set(c, "EXPIRED")
+                self._set(c, "EXPIRED", NOT_REACHED)
+            elif result.permanent:
+                self._set(c, "FAILED", result.detail)
             else:
                 keep.append(c)  # unreachable or lost packet: retry at the next contact
         self.queues[asset_id] = keep
@@ -116,7 +124,7 @@ class CommandGate:
             alive = []
             for c in q:
                 if t > c.expires_t:
-                    self._set(c, "EXPIRED")
+                    self._set(c, "EXPIRED", NOT_REACHED)
                 else:
                     alive.append(c)
             self.queues[aid] = alive
@@ -131,3 +139,29 @@ class CommandGate:
             q = self.queues.get(c.target, [])
             self.queues[c.target] = [x for x in q if x.command_id != command_id]
         return True
+
+    def on_refused(self, command_id: uuid.UUID, delivery: str, reason: str) -> bool:
+        """The vehicle (or its adapter) could not carry out a command it had been handed."""
+        c = self.commands.get(command_id)
+        if c is None:
+            return False
+        if c.delivery in ("SENT", "QUEUED"):
+            self._set(c, delivery, reason)
+            q = self.queues.get(c.target, [])
+            self.queues[c.target] = [x for x in q if x.command_id != command_id]
+        return True
+
+    def take_undelivered(self) -> list[Command]:
+        """Commands that ended EXPIRED or FAILED since the last call."""
+        out, self._undelivered = self._undelivered, []
+        return out
+
+    def holds_lane(self, target: str, task_id: str) -> bool:
+        """Does the vehicle have this lane, or will it get it, as far as the commands say?"""
+        holds = False
+        for c in self.commands.values():
+            if c.target != target or c.params.get("task_id") != task_id:
+                continue
+            if c.delivery in ("QUEUED", "SENT", "ACKED"):
+                holds = c.type == "ASSIGN_TASK"
+        return holds

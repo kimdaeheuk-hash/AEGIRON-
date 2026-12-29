@@ -6,9 +6,13 @@ One connection and one worker thread per vehicle (pymavlink blocks). The thread
     uploaded again (MISSION_COUNT -> MISSION_REQUEST_INT -> MISSION_ITEM_INT -> MISSION_ACK);
     HOLD and RETURN_HOME change the flight mode; SET_REPORT_INTERVAL changes the data rate.
 A command is acknowledged to the core (an `ack` observation) only when the vehicle confirmed it.
+One that the vehicle refused is reported as FAILED with the reason. One that was interrupted by a
+broken or silent link is tried again when the vehicle is heard, until it expires.
 
 Safety: the adapter never arms a vehicle or starts a mission unless that vehicle is configured
-with auto_start. Re-uploading a mission restarts the lane that was in progress.
+with auto_start. Even then an ordered HOLD or RETURN_HOME stands: a changed plan is uploaded but
+not started until someone switches the vehicle to AUTO. Cancelling a lane never starts a vehicle.
+Re-uploading a mission restarts the lane that was in progress.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import queue
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -34,11 +39,13 @@ from maios.schema.models import AssetKind, Command, Observation
 log = logging.getLogger("maios.mavlink")
 
 HEARTBEAT_TIMEOUT_S = 5.0  # no heartbeat for this long = link down
+SILENT_S = 2.5  # heartbeats come every second: after this the link is in doubt
 STEP_TIMEOUT_S = 1.0  # wait for one reply of a protocol exchange
 EXCHANGE_TRIES = 4  # attempts for one request/reply exchange
 SETTLE_TIMEOUT_S = 3.0  # an accepted mode or arm change shows in a heartbeat within this time
 REOPEN_DELAY_S = 1.0  # pause before opening a lost or refused connection again
 GCS_SYSTEM_ID = 255
+KEEP_FAILURES = 100
 HOLD_MODES = ("HOLD", "POSHOLD")  # Rover, Sub: the first one the vehicle has is used
 
 
@@ -54,6 +61,7 @@ class VehicleConfig:
     auto_start: bool = False  # arm and switch to AUTO after a mission upload
 
 
+PLAN_COMMANDS = ("ASSIGN_TASK", "CANCEL_TASK")
 ConnectionFactory = Callable[[VehicleConfig], Any]
 
 
@@ -85,8 +93,11 @@ class _Link:
         self.tel = Telemetry(cfg.kind, frame, cfg.nav_sigma_m)
         self.plan = MissionPlan()
         self.jobs: queue.SimpleQueue[Command] = queue.SimpleQueue()
+        self._todo: list[Command] = []  # taken from jobs, neither confirmed nor refused yet
         self.last_heartbeat: float | None = None
-        self.failures: list[str] = []
+        self.failures: deque[str] = deque(maxlen=KEEP_FAILURES)
+        self.problems: queue.SimpleQueue[str] = queue.SimpleQueue()  # for the operator
+        self._stop_ordered = False  # HOLD or RETURN_HOME: stands until someone selects AUTO
         self._last_text = ""  # latest STATUSTEXT from the vehicle (pre-arm reasons)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.run, name=f"mav-{cfg.asset_id}", daemon=True)
@@ -116,6 +127,7 @@ class _Link:
         last_error = ""
         while not self._stop.is_set():
             try:
+                self._drop_expired()  # also while there is no connection
                 if self.conn is None:
                     self.conn = self._factory(self.cfg)
                     last_error = ""
@@ -128,8 +140,9 @@ class _Link:
                     last_error = error
                     expected = isinstance(exc, OSError)
                     log.warning("%s: link lost", self.cfg.asset_id, exc_info=not expected)
-                    self._fail(f"link lost: {error}")
+                    self._problem(f"link lost: {error}")
                 self._close()
+                self.last_heartbeat = None  # not reachable until it is heard again
                 self._stop.wait(REOPEN_DELAY_S)
 
     def _send_gcs_heartbeat(self) -> None:
@@ -147,6 +160,8 @@ class _Link:
             return None
         if msg.get_srcSystem() != self.cfg.system_id:
             return None
+        if msg.get_srcComponent() != self.cfg.component_id:
+            return None  # a gimbal or companion computer: its heartbeat is not the autopilot's
         self._on_message(msg)
         return msg
 
@@ -167,9 +182,12 @@ class _Link:
             first_or_back = not self.alive()
             self.last_heartbeat = t
             if first_or_back:
-                self._request_streams(2.0)
+                self._request_streams()
+        was_auto = self.tel.mode == "AUTO"
         for kind, value, sigma in self.tel.on_message(msg, t):
             self._emit(kind, value, sigma, t)
+        if self.tel.mode == "AUTO" and not was_auto:
+            self._stop_ordered = False  # someone started it again
 
     def _emit(
         self, kind: str, value: dict[str, float | str], sigma: dict[str, float], t: float
@@ -190,34 +208,73 @@ class _Link:
     def _ack(self, cmd: Command) -> None:
         t = self.clock.now()
         self._emit("ack", {"command_id": str(cmd.command_id)}, {}, t)
+        self._forget(cmd)
+
+    def _refuse(self, cmd: Command, reason: str, result: str = "FAILED") -> None:
+        """Tell the core that this command will not be carried out, and why."""
+        self._fail(f"{cmd.type} {str(cmd.command_id)[:8]}: {reason}")
+        value: dict[str, float | str] = {
+            "command_id": str(cmd.command_id),
+            "result": result,
+            "reason": reason,
+        }
+        self._emit("ack", value, {}, self.clock.now())
+        self._forget(cmd)
+
+    def _forget(self, cmd: Command) -> None:
+        self._todo = [c for c in self._todo if c.command_id != cmd.command_id]
 
     # --- commands ----------------------------------------------------------------------
+    def _silent(self) -> bool:
+        hb = self.last_heartbeat
+        return hb is None or self.clock.now() - hb > SILENT_S
+
+    def _drop_expired(self) -> None:
+        with contextlib.suppress(queue.Empty):
+            while True:
+                self._todo.append(self.jobs.get_nowait())
+        now = self.clock.now()
+        for cmd in [c for c in self._todo if now > c.expires_t]:
+            self._refuse(cmd, "expired before the vehicle confirmed it", "EXPIRED")
+
     def _run_jobs(self) -> None:
-        batch: list[Command] = []  # plan changes, uploaded together
-        while True:
+        """Work through _todo in order. A command leaves it only when it was confirmed or refused,
+        so one that is interrupted by a broken link is still there afterwards."""
+        while self._todo and not self._silent() and not self._stop.is_set():
+            group = self._todo[:1]
+            if group[0].type in PLAN_COMMANDS:  # neighbouring plan changes are uploaded together
+                n = 1
+                while n < len(self._todo) and self._todo[n].type in PLAN_COMMANDS:
+                    n += 1
+                group = self._todo[:n]
             try:
-                cmd = self.jobs.get_nowait()
-            except queue.Empty:
-                break
-            if self.clock.now() > cmd.expires_t:  # waited out an outage in the queue
-                self._fail(f"{cmd.type} expired before it could be sent")
-                continue
-            if cmd.type in ("ASSIGN_TASK", "CANCEL_TASK"):
-                batch.append(cmd)
-                continue
-            self._flush_plan(batch)
-            batch = []
-            self._run_simple(cmd)
-        self._flush_plan(batch)
+                if group[0].type in PLAN_COMMANDS:
+                    self._flush_plan(group)
+                else:
+                    self._run_simple(group[0])
+            except OSError:
+                raise  # the connection broke: again after the reconnect
+            except Exception as exc:  # e.g. bad parameters: trying again would not help
+                log.exception("%s: command failed", self.cfg.asset_id)
+                for cmd in group:
+                    self._refuse(cmd, f"{type(exc).__name__}: {exc}")
+
+    def _refuse_unless_silent(self, group: list[Command], reason: str) -> None:
+        """No answer because the vehicle went quiet is not a refusal: keep those for later."""
+        if self._silent():
+            self._fail(f"{reason}: no answer, will try again")
+            return
+        for cmd in group:
+            self._refuse(cmd, reason)
 
     def _flush_plan(self, batch: list[Command]) -> None:
-        if not batch:
-            return
+        new_work = False
         plan = MissionPlan([x for x in self.plan.lanes if x[0] not in self.tel.done])
         for cmd in batch:
             tid = str(cmd.params["task_id"])
             if cmd.type == "ASSIGN_TASK":
                 if tid not in self.tel.done:
+                    new_work = True
                     plan.add(tid, [(float(p[0]), float(p[1])) for p in cmd.params["lane"]])
             else:
                 plan.remove(tid)
@@ -225,7 +282,9 @@ class _Link:
         # lane of the new mission. So a running vehicle holds, and resumes at the first item.
         running = self.tel.armed and self.tel.mode == "AUTO"
         if running and not self._hold():
-            self._fail("mission not changed: the running vehicle did not accept a hold mode")
+            self._refuse_unless_silent(
+                batch, "mission not changed: the running vehicle did not accept a hold mode"
+            )
             return
         if self._upload(plan):
             self.plan = plan
@@ -234,30 +293,40 @@ class _Link:
                 self._emit(kind, value, sigma, self.clock.now())
             if plan.lanes:
                 self.conn.mav.mission_set_current_send(self.cfg.system_id, self.cfg.component_id, 1)
-                if running:
-                    if not self._set_mode("AUTO"):
-                        self._fail("the vehicle holds: it did not go back to AUTO")
-                elif self.cfg.auto_start:
-                    self._auto_start()
-            for cmd in batch:
+            for cmd in list(batch):  # the vehicle has the plan, whatever happens to the start
                 self._ack(cmd)
+            if plan.lanes:
+                self._start_after_upload(running, new_work)
         else:
             held = "; the vehicle holds" if running else ""
-            self._fail(f"mission upload failed{held} ({[str(c.command_id)[:8] for c in batch]})")
+            self._refuse_unless_silent(batch, f"mission upload failed{held}")
+
+    def _start_after_upload(self, running: bool, new_work: bool) -> None:
+        if self._stop_ordered:
+            if new_work:
+                self._problem("new lanes are loaded, but the ordered stop stands: not started")
+        elif running:
+            if not self._set_mode("AUTO"):
+                self._problem("the vehicle holds: it did not go back to AUTO")
+        elif self.cfg.auto_start and new_work:
+            self._auto_start()
 
     def _run_simple(self, cmd: Command) -> None:
         ok = False
         if cmd.type == "HOLD":
+            self._stop_ordered = True
             ok = self._hold()
         elif cmd.type == "RETURN_HOME":
+            self._stop_ordered = True
             ok = self._set_mode("RTL")
         elif cmd.type == "SET_REPORT_INTERVAL":
-            self._request_streams(1.0 / max(float(cmd.params["seconds"]), 0.1))
+            self.tel.report_interval_s = max(float(cmd.params["seconds"]), 0.1)
+            self._request_streams()
             ok = True
         if ok:
             self._ack(cmd)
         else:
-            self._fail(f"{cmd.type} was not accepted")
+            self._refuse_unless_silent([cmd], f"{cmd.type} was not accepted")
 
     def _auto_start(self) -> None:
         """Arm, then switch to AUTO. The order matters: ArduSub runs the mission as soon as it
@@ -271,10 +340,10 @@ class _Link:
         if not self._arm():
             self._wait(set(), 0.4)  # the reason (STATUSTEXT) can trail the refusal
             reason = f": {self._last_text}" if self._last_text else ""
-            self._fail(f"auto_start: the vehicle refused to arm{reason}")
+            self._problem(f"auto_start: the vehicle refused to arm{reason}")
             return
         if not self._set_mode("AUTO"):
-            self._fail("auto_start: the vehicle did not accept AUTO mode")
+            self._problem("auto_start: the vehicle did not accept AUTO mode")
             if not was_armed:
                 self._disarm()  # do not leave it armed with nothing to do
 
@@ -282,17 +351,24 @@ class _Link:
         log.warning("%s: %s", self.cfg.asset_id, why)
         self.failures.append(why)
 
-    def _request_streams(self, hz: float) -> None:
+    def _problem(self, why: str) -> None:
+        """A failure that belongs to no single command: the operator sees it in the feed."""
+        self._fail(why)
+        self.problems.put(why)
+
+    def _request_streams(self) -> None:
+        """Ask for data twice as often as it is reported, so that no report is a cycle late."""
         from pymavlink import mavutil
 
         m = mavutil.mavlink
+        hz = min(20, max(1, round(2.0 / self.tel.report_interval_s)))
         for stream in (
             m.MAV_DATA_STREAM_EXTENDED_STATUS,
             m.MAV_DATA_STREAM_POSITION,
             m.MAV_DATA_STREAM_EXTRA2,
         ):
             self.conn.mav.request_data_stream_send(
-                self.cfg.system_id, self.cfg.component_id, stream, max(1, round(hz)), 1
+                self.cfg.system_id, self.cfg.component_id, stream, hz, 1
             )
 
     def _command_long(self, command: int, *params: float) -> bool:
@@ -417,6 +493,15 @@ class MavlinkAdapter:
             except queue.Empty:
                 return out
 
+    def drain_problems(self) -> list[tuple[str, str]]:
+        """(asset_id, what went wrong) since the last call, for the operator."""
+        out: list[tuple[str, str]] = []
+        for aid, link in self.links.items():
+            with contextlib.suppress(queue.Empty):
+                while True:
+                    out.append((aid, link.problems.get_nowait()))
+        return out
+
     async def observations(self) -> AsyncIterator[Observation]:
         while True:
             for o in self.drain():
@@ -436,6 +521,7 @@ class MavlinkAdapter:
                 status=status,
                 t=now,
                 detail=detail,
+                permanent=status == "FAILED",
             )
 
         link = self.links.get(cmd.target)
