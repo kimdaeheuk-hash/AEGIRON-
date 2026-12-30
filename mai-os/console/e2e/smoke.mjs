@@ -38,13 +38,13 @@ if (!painted) fail('3D canvas is empty');
 // run: resume and watch the clock advance
 const clock = page.locator('.clock .v');
 const t0 = await clock.innerText();
-await page.getByRole('button', {name: '재개'}).click();
+await page.getByRole('button', {name: '재개', exact: true}).click();
 await page.getByRole('button', {name: '일시정지'}).waitFor();
 await page.waitForTimeout(2500);
 const t1 = await clock.innerText();
 if (t0 === t1) fail(`mission clock did not advance (${t0})`);
 await page.getByRole('button', {name: '일시정지'}).click();
-await page.getByRole('button', {name: '재개'}).waitFor();
+await page.getByRole('button', {name: '재개', exact: true}).waitFor();
 
 // approve the initial plan and see it in the feed
 await page.locator('.prop').getByRole('button', {name: '승인', exact: true}).first().click();
@@ -54,6 +54,12 @@ await page.getByText('제안 승인').first().waitFor({timeout: 10000});
 // selecting a unit shows its detail
 await page.locator('.unit', {hasText: 'AUV-2'}).click();
 await page.locator('.assetp h2', {hasText: 'AUV-2'}).waitFor();
+
+// a submarine's way home: the operator sets the depth, and the approver sees it
+await page.locator('.orders').getByRole('button', {name: '귀환', exact: true}).click();
+await page.getByLabel('귀환 수심').fill('7');
+await page.getByRole('button', {name: '귀환 요청', exact: true}).click();
+await page.locator('.prop', {hasText: '수심 7 m'}).waitFor({timeout: 10000});
 
 await browser.close();
 if (errors.length) fail(`browser errors: ${errors.join(' | ')}`);

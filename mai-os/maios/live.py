@@ -94,8 +94,11 @@ class LiveRuntime(Runtime):
             station_e=cfg.station[0], station_n=cfg.station[1], range_m=dict(cfg.range_m)
         )
         self.core = self._make_core(cov, self.adapter)
+        self.core.seabed_m = lambda e, n: cfg.flat_depth_m
         for v in cfg.vehicles:
             self.core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="mavlink"))
+            if v.return_depth_m is not None:
+                self.core.return_depth_m[v.asset_id] = v.return_depth_m
         if cfg.area is not None and cfg.surveyors:
             self.core.plan_survey("M1", cfg.area, cfg.lane_spacing_m, cfg.surveyors)
 

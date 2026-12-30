@@ -38,6 +38,8 @@ class SimVehicle:
     home: Vec2 = (0.0, 0.0)
     next_report_t: float = 0.0
     ordered_home: bool = False
+    return_depth_m: float | None = None  # of an ordered return; else it follows the seabed
+    returned: bool = False  # it came home because it was ordered to
     _acks: list[str] = field(default_factory=list)
     _patrol_i: int = 0
 
@@ -76,8 +78,18 @@ class SimVehicle:
             self.report_interval_s = float(p["seconds"])
         elif cmd.type == "RETURN_HOME":
             self.mode, self.ordered_home = "HOME", True
+            self.return_depth_m = float(p["depth_m"]) if "depth_m" in p else None
+            self.wp_index = 0  # it leaves the lane: a resume flies that lane from its start
         elif cmd.type == "HOLD":
             self.mode = "HOLD"
+        elif cmd.type == "RESUME" and self.mode not in ("TRANSIT", "ACTIVE"):
+            self.ordered_home = self.returned = False
+            if self.kind == "USV" and self.patrol:
+                self.mode = "ACTIVE"
+            elif self.queue:
+                self.mode = "ACTIVE" if self.wp_index else "TRANSIT"
+            else:
+                self.mode = "HOME"  # nothing left to do
         self._acks.append(str(cmd.command_id))
 
     def pop_acks(self) -> list[str]:
@@ -87,7 +99,7 @@ class SimVehicle:
     def progress(self) -> dict[str, float | str]:
         tid = self.queue[0].task_id if self.queue and self.mode in ("TRANSIT", "ACTIVE") else ""
         return {
-            "state": self.mode,
+            "state": "RETURNED" if self.returned and self.mode == "IDLE" else self.mode,
             "task_id": tid,
             "wp_index": float(self.wp_index),
             "queued": ",".join(q.task_id for q in self.queue),
@@ -108,7 +120,7 @@ class SimVehicle:
 
     def _arrive(self) -> None:
         if self.mode == "HOME":
-            self.mode, self.ordered_home = "IDLE", False
+            self.mode, self.returned, self.ordered_home = "IDLE", self.ordered_home, False
             return
         if self.kind == "USV" and self.patrol:
             self._patrol_i += 1
@@ -147,5 +159,7 @@ class SimVehicle:
             self.battery_pct = max(0.0, self.battery_pct - 0.0025 * dt)
         if self.kind in ("AUV", "ROV"):
             self.u = -max(4.0, depth_fn(self.e, self.n) - self.altitude_m)
+            if (self.ordered_home or self.returned) and self.return_depth_m is not None:
+                self.u = -self.return_depth_m
         else:
             self.u = 0.0

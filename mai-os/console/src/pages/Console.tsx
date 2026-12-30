@@ -4,7 +4,7 @@
 
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {ApiError, DEMO_TOKENS, api, useLive, useReplay} from '../api';
-import type {Role, Seabed} from '../api';
+import type {OrderType, Role, Seabed} from '../api';
 import {AssetPanel, PlanPanel, RosterPanel, TopBar} from '../hud';
 import {fmtT, unitColors} from '../labels';
 import Scene3D from '../Scene3D';
@@ -96,6 +96,25 @@ export default function Console() {
     [token],
   );
 
+  const [orderBusy, setOrderBusy] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const order = useCallback(
+    async (assetId: string, type: OrderType, depthM?: number) => {
+      setOrderBusy(`${type}:${assetId}`);
+      setOrderError(null);
+      try {
+        await api(token, `/api/assets/${encodeURIComponent(assetId)}/order`, {method: 'POST', body: {type, depth_m: depthM}});
+      } catch (e) {
+        // a stop that did not go out must be impossible to miss
+        const why = e instanceof ApiError ? e.message : '서버에 연결할 수 없습니다';
+        setOrderError(`${assetId}: 명령이 나가지 않았습니다 (${why})`);
+      } finally {
+        setOrderBusy(null);
+      }
+    },
+    [token],
+  );
+
   const repropose = useCallback(async () => {
     setBusy('plan');
     setError(null);
@@ -151,6 +170,10 @@ export default function Console() {
       />
       <AssetPanel
         asset={asset}
+        proposals={snap?.proposals ?? []}
+        orderBusy={orderBusy}
+        orderError={orderError}
+        onOrder={(id, t, d) => void order(id, t, d)}
         color={(asset && colors.get(asset.asset_id)) || '#9fe9ff'}
         role={role}
         busy={busy?.startsWith('reassign:') ?? false}

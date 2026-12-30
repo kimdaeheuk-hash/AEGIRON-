@@ -51,6 +51,17 @@ class DecisionBody(BaseModel):
     )
 
 
+class OrderBody(BaseModel):
+    type: Literal["HOLD", "RETURN_HOME", "RESUME"]
+    depth_m: float | None = Field(
+        default=None,
+        ge=0,
+        le=1000,
+        allow_inf_nan=False,
+        description="RETURN_HOME of an AUV or ROV: travel depth",
+    )
+
+
 class ControlBody(BaseModel):
     speed: float | None = Field(default=None, ge=0, le=200)
     paused: bool | None = None
@@ -213,6 +224,17 @@ def create_app(
         pid = await rt.reassign_orphans(asset_id)
         return {"proposal_id": pid, "why_not": None if pid else rt.core.why_no_takeover(asset_id)}
 
+    @app.post("/api/assets/{asset_id}/order")
+    async def order(asset_id: str, body: OrderBody, rt: Rt, user: Operator) -> dict[str, str]:
+        """Stop a vehicle at once, or ask for its return (supervisor) or for a resume."""
+        if asset_id not in rt.core.assets:
+            raise HTTPException(status_code=404, detail="unknown asset")
+        try:
+            p = await rt.order(asset_id, body.type, user.name, body.depth_m)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"proposal_id": str(p.proposal_id), "status": p.status}
+
     @app.post("/api/plan/propose")
     async def propose_plan(rt: Rt, user: Operator) -> dict[str, str | None]:
         """Offer the survey plan again after it was rejected or timed out."""
@@ -257,10 +279,12 @@ def create_app(
             rt.listeners.discard(on_change)
             for task in tasks:
                 task.cancel()
-            for r in await asyncio.gather(*tasks, return_exceptions=True):
-                if isinstance(r, Exception) and not isinstance(
-                    r, (WebSocketDisconnect, RuntimeError)
-                ):
+            # not gather(): when this request is cancelled meanwhile, gather raises the children's
+            # cancellation instead, and the server does not recognise that as its own
+            await asyncio.wait(tasks)
+            for task in tasks:
+                r = None if task.cancelled() else task.exception()
+                if r is not None and not isinstance(r, (WebSocketDisconnect, RuntimeError)):
                     log.error("websocket failed", exc_info=r)
 
     if CONSOLE_DIST.is_dir():

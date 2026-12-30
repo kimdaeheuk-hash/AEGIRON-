@@ -21,9 +21,10 @@ from maios.audit.store import EventStore, MemoryEventStore
 from maios.core import Core
 from maios.integration import CommandLink
 from maios.schema import events as ev
-from maios.schema.models import Asset, Event, Role
+from maios.schema.models import Asset, CommandType, Event, Proposal, Role
 from maios.state.params import Coverage
 from sim.scenario import load_scenario
+from sim.world import seabed_depth_m
 
 log = logging.getLogger("maios.runtime")
 FEED_ROWS = 60
@@ -104,6 +105,15 @@ class Runtime:
             await self._flush()
         await self._notify()
         return None if p is None else str(p.proposal_id)
+
+    async def order(
+        self, asset_id: str, type: CommandType, user: str, depth_m: float | None = None
+    ) -> Proposal:
+        async with self.lock:
+            p = self.core.order(asset_id, type, user, depth_m)
+            await self._flush()
+        await self._notify()
+        return p
 
     async def flush_initial(self) -> None:
         async with self.lock:
@@ -201,6 +211,7 @@ class Runtime:
             tr = core.engine.tracks[aid]
             est = core.engine.estimate(aid, t)
             lv = tr.last_values
+            order = core.gate.last_order(aid)
             row: dict[str, Any] = {
                 "asset_id": aid,
                 "kind": asset.kind,
@@ -221,6 +232,12 @@ class Runtime:
                 "state": tr.dr.state,
                 "task_id": tr.dr.task_id,
                 "wp_index": tr.dr.wp_index,
+                "stopped": core.is_stopped(aid),
+                "disarmed": core.is_disarmed(aid),
+                "return_depth_m": core.return_depth_m.get(aid),
+                "order": None
+                if order is None
+                else {"type": order.type, "delivery": order.delivery, "detail": order.detail},
                 "water_temp_c": lv.get("water_temp", {}).get("c"),
             }
             assets.append(row)
@@ -270,6 +287,9 @@ class Runtime:
         return snap
 
 
+SIM_RETURN_DEPTH_M = 5.0  # no ships in the simulated area; a live run must configure its own
+
+
 class SimRuntime(Runtime):
     def __init__(
         self,
@@ -298,6 +318,9 @@ class SimRuntime(Runtime):
         self.step_s = step_s
         for v in self.scenario.world.vehicles.values():
             self.core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="sim"))
+            if v.kind in ("AUV", "ROV"):
+                self.core.return_depth_m[v.asset_id] = SIM_RETURN_DEPTH_M
+        self.core.seabed_m = seabed_depth_m
         sc = self.scenario
         self.core.plan_survey("M1", sc.area, sc.lane_spacing_m, sc.surveyors)
 
@@ -338,8 +361,6 @@ def depth_profile(
 ) -> dict[str, Any]:
     """Seabed grid for the console's 3D view. The sim world's chart, or a flat bottom of
     `flat_m` metres where no chart is known (live runs)."""
-    from sim.world import seabed_depth_m
-
     e0, e1 = scenario_area["e_min"] - 200, scenario_area["e_max"] + 200
     n0, n1 = scenario_area["n_min"] - 300, scenario_area["n_max"] + 200
     ne = int(math.ceil((e1 - e0) / step)) + 1

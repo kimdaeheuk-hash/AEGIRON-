@@ -132,6 +132,7 @@ def test_mode_and_mission_messages_drive_task_progress() -> None:
         "wp_index": 0.0,
         "queued": "L2",
         "done": "",
+        "armed": 1.0,
     }
     tel.on_message(mav.MAVLink_mission_current_message(2), 3.0)
     assert state()["wp_index"] == 1.0
@@ -265,9 +266,11 @@ async def test_hold_and_return_home_change_the_flight_mode(rig: Rig) -> None:
     rig.adapter.send_now(cmd("USV-1", "HOLD"))
     await eventually(lambda: len(rig.kinds("ack")) == 1)
     assert rig.vehicle.mode == "HOLD"
+    rig.vehicle.armed = True
+    await eventually(lambda: rig.adapter.links["USV-1"].tel.armed)
     rig.adapter.send_now(cmd("USV-1", "RETURN_HOME"))
     await eventually(lambda: len(rig.kinds("ack")) == 2)
-    assert rig.vehicle.mode == "RTL"
+    assert rig.vehicle.mode == "RTL" and rig.vehicle.armed
     before = rig.vehicle.stream_requests
     rig.adapter.send_now(cmd("USV-1", "SET_REPORT_INTERVAL", seconds=1.0))
     await eventually(lambda: len(rig.kinds("ack")) == 3 and rig.vehicle.stream_requests > before)
@@ -395,9 +398,9 @@ async def test_a_disarmed_sub_in_auto_never_completes_a_lane() -> None:
         await eventually(lambda: link.tel.rejected_reached == 1)
         assert all(o.value["done"] == "" for o in r.kinds("task_progress"))
         assert r.kinds("task_progress")[-1].value["state"] == "HOLD"
-        r.adapter.send_now(cmd("USV-1", "RETURN_HOME"))  # a sub has no RTL: say so
-        await eventually(lambda: bool(r.adapter.failures()))
-        assert "RETURN_HOME was not accepted" in r.adapter.failures()["USV-1"][0]
+        r.adapter.send_now(cmd("USV-1", "RETURN_HOME", depth_m=5))  # it is not armed: say so
+        why = lambda: r.adapter.failures().get("USV-1", [])  # noqa: E731
+        await eventually(lambda: any("the vehicle is disarmed" in f for f in why()))
     finally:
         r.vehicle.stop()
         await r.adapter.close()

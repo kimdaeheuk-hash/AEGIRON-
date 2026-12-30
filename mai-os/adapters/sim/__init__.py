@@ -54,6 +54,7 @@ class SimAdapter:
                 "SET_REPORT_INTERVAL",
                 "RETURN_HOME",
                 "HOLD",
+                "RESUME",
             ],
             observation_kinds=[
                 "position",
