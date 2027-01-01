@@ -111,10 +111,14 @@ def load_chart(cfg: ChartConfig, frame: LocalFrame, area: dict[str, float]) -> C
     return chart
 
 
-def _check_area(chart: Chart, area: dict[str, float]) -> None:
+def _sample(chart: Chart, area: dict[str, float]) -> list[float | None]:
     es = np.linspace(area["e_min"], area["e_max"], 25)
     ns = np.linspace(area["n_min"], area["n_max"], 25)
-    known = [d for e in es for n in ns if (d := chart.shoal_m(float(e), float(n))) is not None]
+    return [chart.shoal_m(float(e), float(n)) for e in es for n in ns]
+
+
+def _check_area(chart: Chart, area: dict[str, float]) -> None:
+    known = [d for d in _sample(chart, area) if d is not None]
     if not known:
         raise ValueError("it has no depths in the survey area (check the file and lon/lat order)")
     if sum(d <= 0.0 for d in known) > len(known) / 2:
@@ -272,9 +276,10 @@ def profile(
     area: dict[str, float], chart: Chart | None, assumed_m: float, step: float = 40.0
 ) -> dict[str, Any]:
     """Seabed grid for the console. null = not on the chart."""
-    e0, n0 = area["e_min"] - 200, area["n_min"] - 300
-    ne = math.ceil((area["e_max"] + 200 - e0) / step) + 1
-    nn = math.ceil((area["n_max"] + 200 - n0) / step) + 1
+    around = 300.0 if chart is None else 600.0  # with a chart, show the coast nearby
+    e0, n0 = area["e_min"] - around, area["n_min"] - around
+    ne = math.ceil((area["e_max"] + around - e0) / step) + 1
+    nn = math.ceil((area["n_max"] + around - n0) / step) + 1
     rows: list[list[float | None]] = []
     for j in range(nn):
         row: list[float | None] = []
@@ -282,14 +287,15 @@ def profile(
             d = assumed_m if chart is None else chart.mean_m(e0 + i * step, n0 + j * step)
             row.append(None if d is None else round(d, 2))
         rows.append(row)
-    known = sum(d is not None for row in rows for d in row) / (ne * nn)
     source: dict[str, Any] = {"kind": "flat", "assumed_m": assumed_m}
     if chart is not None:
+        survey = _sample(chart, area)
+        known = sum(d is not None for d in survey) / len(survey)
         source |= {
             "kind": "chart",
             "name": chart.name,
             "cell_m": round(chart.cell_m, 1),
-            "known_pct": math.floor(100 * known),
+            "known_pct": math.floor(100 * known),  # of the survey area
         }
     return {
         "e0": e0, "n0": n0, "step": step, "ne": ne, "nn": nn, "depth_m": rows, "source": source,

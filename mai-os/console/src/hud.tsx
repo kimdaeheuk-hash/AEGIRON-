@@ -499,7 +499,7 @@ function ChartTag({source: s}: {source: Seabed['source'] | undefined}) {
     <span
       className="chip"
       data-s={coarse ? 'warn' : 'ok'}
-      title={`${s.name} · 화면 범위의 ${s.known_pct}%에 수심이 있습니다. 없는 곳은 ${num(s.assumed_m)} m로 가정합니다`}>
+      title={`${s.name} · 조사 구역의 ${s.known_pct}%에 수심이 있습니다. 없는 곳은 ${num(s.assumed_m)} m로 가정합니다`}>
       해도 · 격자 {num(s.cell_m)} m{coarse ? ' · 거침' : ''}
       {part ? ` · ${s.known_pct}%` : ''}
     </span>

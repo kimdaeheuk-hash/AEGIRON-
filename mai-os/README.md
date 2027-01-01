@@ -114,6 +114,11 @@ chart:
   경고는 승인을 막지 않는다. 물속으로 귀환하는 잠수정만 바닥에 닿는 수심이면 거부하고, 수면(0 m) 귀환은 언제나 받는다.
 - 파일이 없거나 조사 구역을 덮지 않거나 `values`가 반대로 보이면 서버가 사유를 알리고 뜨지 않는다.
 - 격자가 100 m보다 넓으면 화면에 "거침"으로 표시된다. 방파제나 암초가 안 보일 수 있다. **항해용 해도를 대신하지 않는다.**
+- **바로 쓸 수 있는 부산 해도**: `MAIOS_LIVE_CONFIG=scenarios/live_yeongdo.yaml`은 태종대 앞바다에서 `scenarios/busan_gebco.asc`(동경 128.95~129.25, 북위 34.95~35.20)를 읽는다.
+  약 400 m마다 수심이 하나뿐인 개략 자료다. 실제 잠수정을 넣기 전에 현장 측량 자료나 국립해양조사원 자료로 바꾼다. 기준은 대략 평균해면이라 썰물에는 더 얕다.
+  - 수심: GEBCO Compilation Group (2026) GEBCO 2026 Grid, doi:10.5285/4f68d5c7-45eb-f999-e063-7086abc036fa (퍼블릭 도메인).
+    [global-bathymetry-pmtiles](https://huggingface.co/datasets/markmclaren/global-bathymetry-pmtiles)(CC0)에서 잘라 왔다.
+  - 육지: 위 가공본은 영도를 얕은 바다로 메워 두어서, [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)에서 절반 이상이 육지인 칸은 육지 높이로 바꿨다.
 - 내려받은 자료는 저마다 이용 조건이 있으므로 저장소에 올리지 않는다 (`charts/`는 git에서 제외).
 
 SITL이 없을 때는 프로토콜만 흉내 내는 가짜 기체로 같은 흐름을 볼 수 있다 (물리 시뮬레이터가 아니다):

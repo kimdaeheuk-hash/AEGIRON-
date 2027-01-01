@@ -226,6 +226,16 @@ interface Ctx {
   worldSig: string;
 }
 
+/** Look at the survey area from the south-west, from as far as its size needs. */
+function frameArea(ctx: Ctx, a: Snapshot['area'], charted: boolean) {
+  const size = Math.max((a.e_max - a.e_min) / 1200, (a.n_max - a.n_min) / 800);
+  const zoom = Math.min(Math.max(size, 0.6), 4) * (charted ? 1.5 : 1); // with a chart, take in the coast
+  const mid = toScene((a.e_min + a.e_max) / 2, (a.n_min + a.n_max) / 2, 0);
+  ctx.controls.target.set(mid.x, -14 * zoom, mid.z);
+  ctx.camera.position.set(mid.x - 88 * zoom, 66 * zoom, mid.z + 98 * zoom);
+  ctx.controls.update();
+}
+
 function buildWorld(ctx: Ctx, snap: Snapshot, sb: Seabed) {
   clearGroup(ctx.world);
   ctx.world.add(makeSeabed(sb));
@@ -491,14 +501,13 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x04121f, 0.0032);
     const camera = new THREE.PerspectiveCamera(46, 1, 0.5, 2000);
-    camera.position.set(-88, 66, 58);
+    camera.position.set(-88, 66, 58); // until the area is known: see frameArea
     const controls = new OrbitControls(camera, canvas);
-    controls.target.set(0, -14, -40);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.minDistance = 25;
-    controls.maxDistance = 420;
+    controls.maxDistance = 900;
     controls.update();
     const world = new THREE.Group();
     const lanes = new THREE.Group();
@@ -636,6 +645,7 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
     if (sig === ctx.worldSig) return;
     ctx.worldSig = sig;
     buildWorld(ctx, snap, seabed);
+    frameArea(ctx, snap.area, seabed.source.kind === 'chart');
     ctx.laneSig = '';
   }, [snap, seabed]);
 

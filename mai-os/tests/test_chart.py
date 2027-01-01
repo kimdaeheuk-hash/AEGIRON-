@@ -119,7 +119,7 @@ def test_the_picture_says_what_is_not_charted(tmp_path: Path) -> None:
     c = load(tmp_path, table())
     p = profile({**AREA, "e_max": 900.0}, c, 30.0)
     assert None in p["depth_m"][0] and p["source"]["kind"] == "chart"
-    assert 40 < p["source"]["known_pct"] < 100
+    assert p["source"]["known_pct"] in range(70, 80)  # of the survey area
     assert profile(AREA, None, 30.0)["source"] == {"kind": "flat", "assumed_m": 30.0}
 
 
@@ -202,3 +202,18 @@ def test_a_live_run_does_not_start_with_a_wrong_chart(tmp_path: Path) -> None:
     f = live_yaml(tmp_path, "\nchart: {file: busan.csv, values: elevation}\n")
     with pytest.raises(ValueError, match="land"):
         LiveRuntime(load_live_config(f))
+
+
+def test_the_shipped_busan_chart_knows_yeongdo() -> None:
+    """Its source had filled the island in as shallow water: the land must stay land."""
+    cfg = load_live_config(LIVE_YAML.with_name("live_yeongdo.yaml"))
+    assert cfg.chart is not None and cfg.area is not None
+    frame = LocalFrame(*cfg.origin)
+    c = load_chart(cfg.chart, frame, cfg.area)
+    assert c.cell_m > 300  # coarse, and the console says so
+    for lat, lon in [(35.08, 129.062), (35.071, 129.074), (35.0575, 129.088)]:  # down the island
+        mean = c.mean_m(*frame.to_enu(lat, lon))
+        assert mean is not None and mean < 0, (lat, lon, mean)
+    off_taejongdae, strait = c.shoal_m(600, 400), c.shoal_m(*frame.to_enu(34.99, 129.15))
+    assert off_taejongdae is not None and 20 < off_taejongdae < 70
+    assert strait is not None and 70 < strait < 130
