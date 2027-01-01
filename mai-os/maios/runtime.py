@@ -267,6 +267,7 @@ class Runtime:
                     "risk_level": p.risk_level,
                     "status": p.status,
                     "created_t": core._proposal_born.get(p.proposal_id),
+                    "warnings": core.route_warnings(p),
                     "commands": [
                         {
                             "target": c.target,
@@ -356,20 +357,17 @@ class SimRuntime(Runtime):
         }
 
 
-def depth_profile(
-    scenario_area: dict[str, float], step: float = 40.0, flat_m: float | None = None
-) -> dict[str, Any]:
-    """Seabed grid for the console's 3D view. The sim world's chart, or a flat bottom of
-    `flat_m` metres where no chart is known (live runs)."""
+def depth_profile(scenario_area: dict[str, float], step: float = 40.0) -> dict[str, Any]:
+    """The sim world's seabed for the console's 3D view."""
     e0, e1 = scenario_area["e_min"] - 200, scenario_area["e_max"] + 200
     n0, n1 = scenario_area["n_min"] - 300, scenario_area["n_max"] + 200
     ne = int(math.ceil((e1 - e0) / step)) + 1
     nn = int(math.ceil((n1 - n0) / step)) + 1
     rows = [
-        [
-            round(flat_m if flat_m is not None else seabed_depth_m(e0 + i * step, n0 + j * step), 2)
-            for i in range(ne)
-        ]
+        [round(seabed_depth_m(e0 + i * step, n0 + j * step), 2) for i in range(ne)]
         for j in range(nn)
     ]
-    return {"e0": e0, "n0": n0, "step": step, "ne": ne, "nn": nn, "depth_m": rows}
+    return {
+        "e0": e0, "n0": n0, "step": step, "ne": ne, "nn": nn, "depth_m": rows,
+        "source": {"kind": "sim"},
+    }  # fmt: skip

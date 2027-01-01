@@ -8,7 +8,12 @@ station: {e: 0, n: -100}
 range_m: {AUV: 800, ROV: 800, USV: 5000, BUOY: 5000}
 area: {e_min: -300, e_max: 300, n_min: 0, n_max: 400}
 lane_spacing_m: 100
-flat_depth_m: 30
+flat_depth_m: 30   # assumed where there is no chart: put in the shallowest depth on site
+# chart:                   # water depths from a file next to this one (.asc, .csv, .xyz)
+#   file: busan.csv        # columns lon, lat, depth (WGS84 degrees)
+#   values: depth          # depth = positive down, elevation = positive up
+#   offset_m: 0            # added to every depth, e.g. -1.3 from mean sea level to low water
+#   reach_m: 100           # scattered soundings speak for the water this far around them
 surveyors: [USV-1]
 vehicles:
   - asset_id: USV-1

@@ -13,6 +13,7 @@ import {freshnessInfo} from './labels';
 const S = 0.1; // scene units per metre
 const VEX = 2.5; // vertical exaggeration
 const LANE_ALTITUDE_M = 12;
+const MAX_LAND_M = 15; // hills are cut off: they would hide the vehicles behind them
 
 const STATUS_HEX = {ok: 0x2ff3ff, warn: 0xffb547, bad: 0xff3d71, dim: 0x7aa3ba};
 const statusColor = (f: Freshness) => STATUS_HEX[freshnessInfo(f).tone];
@@ -27,12 +28,9 @@ function depthAt(sb: Seabed, e: number, n: number): number {
   const j = Math.floor(fj);
   const a = fi - i;
   const b = fj - j;
-  const d = sb.depth_m;
+  const d = (y: number, x: number) => sb.depth_m[y][x] ?? sb.source.assumed_m ?? 0;
   return (
-    d[j][i] * (1 - a) * (1 - b) +
-    d[j][i + 1] * a * (1 - b) +
-    d[j + 1][i] * (1 - a) * b +
-    d[j + 1][i + 1] * a * b
+    d(j, i) * (1 - a) * (1 - b) + d(j, i + 1) * a * (1 - b) + d(j + 1, i) * (1 - a) * b + d(j + 1, i + 1) * a * b
   );
 }
 
@@ -61,11 +59,14 @@ function glowTexture(): THREE.Texture {
 // ---- seabed: depth contours by fragment shader -------------------------------------------
 const SEABED_VERT = /* glsl */ `
 attribute float aDepth;
+attribute float aKnown;
 varying float vDepth;
+varying float vKnown;
 varying float vShade;
 varying vec2 vXZ;
 void main() {
   vDepth = aDepth;
+  vKnown = aKnown;
   vXZ = position.xz;
   vec3 n = normalize(normal);
   vShade = clamp(dot(n, normalize(vec3(-0.5, 0.8, 0.35))), 0.0, 1.0);
@@ -79,7 +80,10 @@ uniform float uRadius;
 uniform vec3 uShallow;
 uniform vec3 uDeep;
 uniform vec3 uLine;
+uniform vec3 uLand;
+uniform vec3 uUnknown;
 varying float vDepth;
+varying float vKnown;
 varying float vShade;
 varying vec2 vXZ;
 float contour(float d, float step) {
@@ -94,6 +98,13 @@ void main() {
   float minor = contour(vDepth, 4.0);
   float major = contour(vDepth, 20.0);
   vec3 col = base + uLine * (minor * 0.38 + major * 0.75);
+  // land: pale, with a bright shoreline
+  float shore = 1.0 - clamp(abs(vDepth) / max(fwidth(vDepth) * 1.6, 1e-4), 0.0, 1.0);
+  vec3 land = uLand * (0.45 + 0.75 * vShade) + uLine * minor * 0.1;
+  col = mix(col, land, step(vDepth, 0.0)) + uLine * shore * 0.9;
+  // not on the chart: amber hatching, so that it never looks like surveyed water
+  float hatch = step(0.82, fract((vXZ.x + vXZ.y) / 3.0));
+  col = mix(uUnknown * (0.12 + 0.5 * hatch), col, step(0.999, vKnown));
   float r = distance(vXZ, uCenter) / uRadius;
   float a = (1.0 - smoothstep(0.62, 1.0, r)) * 0.95;
   gl_FragColor = vec4(col, a);
@@ -102,9 +113,12 @@ void main() {
 function makeSeabed(sb: Seabed): THREE.Mesh {
   const pos: number[] = [];
   const depth: number[] = [];
+  const known: number[] = [];
   for (let j = 0; j < sb.nn; j++) {
     for (let i = 0; i < sb.ne; i++) {
-      const d = sb.depth_m[j][i];
+      const at = sb.depth_m[j][i];
+      const d = Math.max(at ?? sb.source.assumed_m ?? 0, -MAX_LAND_M);
+      known.push(at === null ? 0 : 1);
       const v = toScene(sb.e0 + i * sb.step, sb.n0 + j * sb.step, -d);
       pos.push(v.x, v.y, v.z);
       depth.push(d);
@@ -114,15 +128,16 @@ function makeSeabed(sb: Seabed): THREE.Mesh {
   for (let j = 0; j < sb.nn - 1; j++) {
     for (let i = 0; i < sb.ne - 1; i++) {
       const a = j * sb.ne + i;
-      idx.push(a, a + sb.ne, a + 1, a + 1, a + sb.ne, a + sb.ne + 1);
+      idx.push(a, a + 1, a + sb.ne, a + 1, a + sb.ne + 1, a + sb.ne); // faces up, for the shading
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aDepth', new THREE.Float32BufferAttribute(depth, 1));
+  g.setAttribute('aKnown', new THREE.Float32BufferAttribute(known, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
-  const flat = sb.depth_m.flat();
+  const flat = depth.map((d) => Math.max(d, 0));
   const w = (sb.ne - 1) * sb.step * S;
   const h = (sb.nn - 1) * sb.step * S;
   const mat = new THREE.ShaderMaterial({
@@ -138,6 +153,8 @@ function makeSeabed(sb: Seabed): THREE.Mesh {
       uShallow: {value: new THREE.Color(0x0e5d78)},
       uDeep: {value: new THREE.Color(0x03111f)},
       uLine: {value: new THREE.Color(0x2ff3ff)},
+      uLand: {value: new THREE.Color(0x9db8c4)},
+      uUnknown: {value: new THREE.Color(0xffb547)},
     },
   });
   return new THREE.Mesh(g, mat);
@@ -207,6 +224,16 @@ interface Ctx {
   frame: number;
   laneSig: string;
   worldSig: string;
+}
+
+/** Look at the survey area from the south-west, from as far as its size needs. */
+function frameArea(ctx: Ctx, a: Snapshot['area'], charted: boolean) {
+  const size = Math.max((a.e_max - a.e_min) / 1200, (a.n_max - a.n_min) / 800);
+  const zoom = Math.min(Math.max(size, 0.6), 4) * (charted ? 1.5 : 1); // with a chart, take in the coast
+  const mid = toScene((a.e_min + a.e_max) / 2, (a.n_min + a.n_max) / 2, 0);
+  ctx.controls.target.set(mid.x, -14 * zoom, mid.z);
+  ctx.camera.position.set(mid.x - 88 * zoom, 66 * zoom, mid.z + 98 * zoom);
+  ctx.controls.update();
 }
 
 function buildWorld(ctx: Ctx, snap: Snapshot, sb: Seabed) {
@@ -336,7 +363,7 @@ function buildLanes(
     for (let k = 0; k <= n; k++) {
       const e = a[0] + ((b[0] - a[0]) * k) / n;
       const nn = a[1] + ((b[1] - a[1]) * k) / n;
-      pts.push(toScene(e, nn, -(depthAt(sb, e, nn) - LANE_ALTITUDE_M)));
+      pts.push(toScene(e, nn, -Math.max(depthAt(sb, e, nn) - LANE_ALTITUDE_M, 0.5)));
     }
     const unit = hex((t.assignee && colors.get(t.assignee)) || '#7aa3ba');
     const {color, opacity} = laneColor(t.status, unit);
@@ -474,14 +501,13 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(0x04121f, 0.0032);
     const camera = new THREE.PerspectiveCamera(46, 1, 0.5, 2000);
-    camera.position.set(-88, 66, 58);
+    camera.position.set(-88, 66, 58); // until the area is known: see frameArea
     const controls = new OrbitControls(camera, canvas);
-    controls.target.set(0, -14, -40);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI * 0.49;
     controls.minDistance = 25;
-    controls.maxDistance = 420;
+    controls.maxDistance = 900;
     controls.update();
     const world = new THREE.Group();
     const lanes = new THREE.Group();
@@ -619,6 +645,7 @@ export default function Scene3D({snap, seabed, replay, showTruth, selected, colo
     if (sig === ctx.worldSig) return;
     ctx.worldSig = sig;
     buildWorld(ctx, snap, seabed);
+    frameArea(ctx, snap.area, seabed.source.kind === 'chart');
     ctx.laneSig = '';
   }, [snap, seabed]);
 

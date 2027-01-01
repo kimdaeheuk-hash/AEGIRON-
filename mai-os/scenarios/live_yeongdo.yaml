@@ -1,0 +1,25 @@
+# Live run off Taejongdae, Yeongdo (Busan), on a real but coarse chart.
+#   MAIOS_LIVE_CONFIG=scenarios/live_yeongdo.yaml python -m uvicorn maios.api.app:app
+# SITL: sim_vehicle.py -v Rover --out udp:127.0.0.1:14550 --custom-location=35.0489,129.1055,0,0
+name: live_yeongdo
+origin: {lat: 35.05, lon: 129.1}   # the local ENU frame's (0, 0)
+station: {e: 600, n: -100}
+range_m: {AUV: 800, ROV: 800, USV: 5000, BUOY: 5000}
+area: {e_min: 0, e_max: 1200, n_min: 0, n_max: 800}
+lane_spacing_m: 100
+flat_depth_m: 10   # assumed where there is no chart
+chart:
+  # One depth every 400 m: rocks, wrecks and breakwaters are NOT in it. Not for navigation.
+  # Put the official survey of the site here before a real vehicle dives. Sources: README.
+  file: busan_gebco.asc
+  values: elevation
+  name: GEBCO 2026 (부산, 개략)
+surveyors: [USV-1]
+vehicles:
+  - asset_id: USV-1
+    kind: USV
+    connection: "udpin:0.0.0.0:14550"
+    system_id: 1
+    alt_m: 0
+    nav_sigma_m: 3
+    auto_start: false

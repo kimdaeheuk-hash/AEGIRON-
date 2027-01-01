@@ -2,7 +2,7 @@
 
 import {useState} from 'react';
 import type {CSSProperties, ReactNode} from 'react';
-import type {AssetRow, EventRow, OrderType, ProposalRow, Role, Snapshot, TaskRow, TaskStatus} from './api';
+import type {AssetRow, EventRow, OrderType, ProposalRow, Role, Seabed, Snapshot, TaskRow, TaskStatus} from './api';
 import {PROJECT} from './project';
 import {PROPOSAL, ROLE_LABEL, TASK, eventText, fmtT, freshnessInfo} from './labels';
 
@@ -385,6 +385,13 @@ export function RosterPanel(props: {
                 {p.risk_level === 'L3' ? ' · 감독자만 결정' : ''}
                 {p.created_t != null ? ` · 제안 ${fmtT(p.created_t)}` : ''}
               </p>
+              {p.warnings?.length ? (
+                <ul className="warns" aria-label="경로 경고">
+                  {p.warnings.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              ) : null}
               <div className="btns">
                 <button
                   className="pri"
@@ -476,7 +483,31 @@ export function RosterPanel(props: {
 
 const SPEEDS = [1, 10, 30, 100];
 
+const COARSE_M = 100; // a grid this wide can hide a rock, a wreck or a breakwater
+
+function ChartTag({source: s}: {source: Seabed['source'] | undefined}) {
+  if (!s || s.kind === 'sim') return null;
+  if (s.kind === 'flat')
+    return (
+      <span className="chip" data-s="warn" title="해도 파일이 없어 어디나 이 수심이라고 보고 검사합니다">
+        해도 없음 · {num(s.assumed_m)} m로 가정
+      </span>
+    );
+  const coarse = (s.cell_m ?? 0) > COARSE_M;
+  const part = (s.known_pct ?? 100) < 100;
+  return (
+    <span
+      className="chip"
+      data-s={coarse ? 'warn' : 'ok'}
+      title={`${s.name} · 조사 구역의 ${s.known_pct}%에 수심이 있습니다. 없는 곳은 ${num(s.assumed_m)} m로 가정합니다`}>
+      해도 · 격자 {num(s.cell_m)} m{coarse ? ' · 거침' : ''}
+      {part ? ` · ${s.known_pct}%` : ''}
+    </span>
+  );
+}
+
 export function PlanPanel(props: {
+  chart: Seabed['source'] | undefined;
   tasks: {task_id: string; assignee: string | null; status: TaskStatus}[];
   colors: Map<string, string>;
   selected: string | null;
@@ -489,7 +520,7 @@ export function PlanPanel(props: {
   showTruth: boolean;
   onTruth: (v: boolean) => void;
 }) {
-  const {tasks, colors, selected, onSelect, snap, canControl, onControl, replaySeq, onReplay, showTruth, onTruth} = props;
+  const {chart, tasks, colors, selected, onSelect, snap, canControl, onControl, replaySeq, onReplay, showTruth, onTruth} = props;
   const max = Math.max(snap?.seq ?? 1, 1);
   const rows = new Map<string, TaskRow[]>();
   for (const t of [...tasks].sort((x, y) => x.task_id.localeCompare(y.task_id))) {
@@ -503,6 +534,7 @@ export function PlanPanel(props: {
       <div className="plan-head">
         <span className="tag">MISSION PLAN</span>
         <h2>측선 {tasks.length}개</h2>
+        <ChartTag source={chart} />
         <div className="replay">
           <span>기록</span>
           <input

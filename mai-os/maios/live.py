@@ -18,8 +18,9 @@ import yaml
 from adapters.mavlink.adapter import ConnectionFactory, MavlinkAdapter, VehicleConfig
 from adapters.mavlink.geo import LocalFrame
 from maios.audit.store import EventStore
+from maios.chart import ChartConfig, load_chart, profile
 from maios.clock import Clock, ElapsedClock
-from maios.runtime import Runtime, depth_profile
+from maios.runtime import Runtime
 from maios.schema.models import Asset
 from maios.state.params import Coverage
 
@@ -36,7 +37,8 @@ class LiveConfig:
     area: dict[str, float] | None = None
     lane_spacing_m: float = 60.0
     surveyors: list[str] = field(default_factory=list)
-    flat_depth_m: float = 30.0  # the console draws a flat bottom: no chart is loaded
+    flat_depth_m: float = 30.0  # assumed where there is no chart
+    chart: ChartConfig | None = None
 
     def __post_init__(self) -> None:
         ids = [v.asset_id for v in self.vehicles]
@@ -53,6 +55,10 @@ def load_live_config(path: str | Path) -> LiveConfig:
     kwargs: dict[str, Any] = {}
     if "range_m" in raw:
         kwargs["range_m"] = {k: float(v) for k, v in raw["range_m"].items()}
+    if raw.get("chart"):
+        c = dict(raw["chart"])
+        c["file"] = Path(path).parent / c["file"]  # relative to this file
+        kwargs["chart"] = ChartConfig(**c)
     area = raw.get("area")
     return LiveConfig(
         name=str(raw.get("name", "live")),
@@ -84,19 +90,26 @@ class LiveRuntime(Runtime):
         self.area = cfg.area or {"e_min": -300.0, "e_max": 300.0, "n_min": 0.0, "n_max": 400.0}
         self.clock: Clock = clock or ElapsedClock()
         self.tick_s = tick_s
+        frame = LocalFrame(*cfg.origin)
+        self.chart = None if cfg.chart is None else load_chart(cfg.chart, frame, self.area)
         factory: Callable[..., Any] | None = connection_factory
         self.adapter = (
-            MavlinkAdapter(cfg.vehicles, LocalFrame(*cfg.origin), self.clock)
+            MavlinkAdapter(cfg.vehicles, frame, self.clock)
             if factory is None
-            else MavlinkAdapter(cfg.vehicles, LocalFrame(*cfg.origin), self.clock, factory)
+            else MavlinkAdapter(cfg.vehicles, frame, self.clock, factory)
         )
         cov = Coverage(
             station_e=cfg.station[0], station_n=cfg.station[1], range_m=dict(cfg.range_m)
         )
         self.core = self._make_core(cov, self.adapter)
-        self.core.seabed_m = lambda e, n: cfg.flat_depth_m
+        self.core.assumed_depth_m = cfg.flat_depth_m
+        if self.chart is None:
+            self.core.seabed_m = lambda e, n: cfg.flat_depth_m
+        else:
+            self.core.seabed_m = self.chart.shoal_m
         for v in cfg.vehicles:
             self.core.register(Asset(asset_id=v.asset_id, kind=v.kind, adapter_id="mavlink"))
+            self.core.travel_depth_m[v.asset_id] = max(0.0, -v.alt_m)
             if v.return_depth_m is not None:
                 self.core.return_depth_m[v.asset_id] = v.return_depth_m
         if cfg.area is not None and cfg.surveyors:
@@ -125,4 +138,4 @@ class LiveRuntime(Runtime):
             await self.adapter.close()
 
     def seabed(self) -> dict[str, Any]:
-        return depth_profile(self.area, flat_m=self.cfg.flat_depth_m)
+        return profile(self.area, self.chart, self.cfg.flat_depth_m)

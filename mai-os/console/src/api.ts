@@ -68,6 +68,8 @@ export type ProposalRow = {
   risk_level: string;
   status: ProposalStatus;
   created_t?: number | null;
+  /** What the chart says about the routes this orders: land, shallows, uncharted water. */
+  warnings?: string[];
   commands?: CommandRow[];
 };
 
@@ -113,7 +115,16 @@ export interface Seabed {
   step: number;
   ne: number;
   nn: number;
-  depth_m: number[][];
+  /** null = not on the chart */
+  depth_m: (number | null)[][];
+  source: {
+    kind: 'sim' | 'flat' | 'chart';
+    /** The depth taken for granted where nothing is charted. */
+    assumed_m?: number;
+    name?: string;
+    cell_m?: number;
+    known_pct?: number;
+  };
 }
 
 export class ApiError extends Error {

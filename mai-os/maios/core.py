@@ -11,6 +11,7 @@ import math
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
 from maios.command.gate import CommandGate
@@ -29,6 +30,7 @@ from maios.schema.models import (
     Proposal,
     Role,
     Task,
+    Vec2,
 )
 from maios.state.engine import StateEngine
 from maios.state.params import Coverage, StateParams
@@ -37,6 +39,22 @@ Sink = Callable[[Event], None]
 
 
 SEABED_CLEARANCE_M = 2.0  # a returning sub stays at least this far above the charted seabed
+
+
+ROUTE_STEP_M = 10.0
+SHORE_M = 50.0  # a surface vehicle is not warned of the shallows it was launched from
+
+
+def _say(where: str, least: float, gaps: bool, depth_m: float) -> list[str]:
+    out = []
+    if least <= 0:
+        out.append(f"{where}: 육지를 지납니다")
+    elif least < depth_m + SEABED_CLEARANCE_M:
+        how = f"깊이 {depth_m:g} m로" if depth_m > 0 else "수면으로"
+        out.append(f"{where}: 수심 {least:.1f} m인 곳을 {how} 지납니다")
+    if gaps:
+        out.append(f"{where}: 해도에 없는 곳을 지납니다")
+    return out
 
 
 @dataclass(frozen=True)
@@ -65,7 +83,11 @@ class Core:
         self._orphan_proposal: dict[str, uuid.UUID] = {}  # lost asset -> open proposal
         self._awaiting_candidates: set[str] = set()  # lost assets whose lanes found no taker
         self.return_depth_m: dict[str, float] = {}  # per sub, from its configuration
-        self.seabed_m: Callable[[float, float], float] | None = None  # water depth at (e, n)
+        # least water depth around (e, n); None = not on the chart
+        self.seabed_m: Callable[[float, float], float | None] | None = None
+        self.assumed_depth_m = math.inf  # used where the chart knows nothing
+        self.travel_depth_m: dict[str, float] = {}  # of the lanes, where it is fixed
+        self._warned: dict[uuid.UUID, tuple[object, list[str]]] = {}
         self._undelivered: set[str] = set()  # orphaned lanes their assignee never received
         self._surveyors: dict[str, list[str]] = {}  # mission -> vehicles that survey it
         self._proposal_tasks: dict[uuid.UUID, dict[str, list[Task]]] = {}
@@ -193,6 +215,11 @@ class Core:
         ref = self.last_seq if seen_state_ref is None else seen_state_ref
         if not 0 <= ref <= self.last_seq:
             raise ValueError(f"seen_state_ref {ref} is outside the event log (0..{self.last_seq})")
+        asked = self.gate.proposals.get(proposal_id)
+        if decision == "APPROVE" and asked is not None and asked.status == "OPEN":
+            for c in asked.commands:  # it has moved on since the request
+                if c.type == "RETURN_HOME" and "depth_m" in c.params:
+                    self._checked_return_depth(c.target, c.params["depth_m"])
         waited = self.t - self._proposal_born.get(proposal_id, self.t)
         self.gate.decide(proposal_id, user, role, decision, seen_state_ref=ref, waited_s=waited)
         for lost, pid in list(self._orphan_proposal.items()):
@@ -269,25 +296,93 @@ class Core:
         d = self.return_depth_m.get(target) if depth_m is None else depth_m
         if d is None:
             raise ValueError(f"{target}: 귀환 수심을 정해야 합니다")
-        if (bottom := self._shallowest_on_way_home(target)) is not None:
-            limit = bottom - SEABED_CLEARANCE_M
-            if d > limit:
-                raise ValueError(
-                    f"{target}: 귀환 경로의 가장 얕은 곳이 {bottom:.0f} m입니다. "
-                    f"{max(limit, 0.0):.0f} m보다 얕게 정하세요"
-                )
+        if d <= 0.0 or (home := self._way_home(target)) is None:
+            return d  # at the surface it can always come: what is in the way is a warning
+        bottom = min(home[0], self.assumed_depth_m) if home[1] else home[0]
+        if d > (limit := bottom - SEABED_CLEARANCE_M):
+            what = (
+                "에 육지가 있습니다" if bottom <= 0 else f"의 가장 얕은 곳이 {bottom:.0f} m입니다"
+            )
+            how = f"{limit:.0f} m보다 얕게 정하세요" if limit >= 1 else "0 m(수면)로 정하세요"
+            raise ValueError(f"{target}: 귀환 경로{what}. {how}")
         return d
 
-    def _shallowest_on_way_home(self, target: str) -> float | None:
+    # --- what lies under a route -----------------------------------------------------
+    def _way_home(self, target: str) -> tuple[float, bool] | None:
         dr = self.engine.tracks[target].dr
-        if self.seabed_m is None or dr.fix is None or dr.home is None:
+        if dr.fix is None or dr.home is None:
             return None
-        (e0, n0, _), (e1, n1) = dr.fix, dr.home
-        steps = max(1, math.ceil(math.hypot(e1 - e0, n1 - n0) / 10.0))
-        return min(
-            self.seabed_m(e0 + (e1 - e0) * i / steps, n0 + (n1 - n0) * i / steps)
-            for i in range(steps + 1)
+        return self._least_water([dr.fix[:2], dr.home])
+
+    def _least_water(
+        self, points: list[Vec2], leave_out: list[Vec2] | None = None
+    ) -> tuple[float, bool] | None:
+        """Least charted depth along straight legs, and whether a part is not on the chart.
+        `leave_out`: places a surface vehicle floats in anyway, such as its own quay."""
+        if self.seabed_m is None:
+            return None
+        least, gaps = math.inf, False
+        for (e0, n0), (e1, n1) in pairwise(points):
+            steps = max(1, math.ceil(math.hypot(e1 - e0, n1 - n0) / ROUTE_STEP_M))
+            for i in range(steps + 1):
+                at = (e0 + (e1 - e0) * i / steps, n0 + (n1 - n0) * i / steps)
+                if any(math.dist(at, x) < SHORE_M for x in leave_out or []):
+                    continue
+                d = self.seabed_m(*at)
+                if d is None:
+                    gaps = True
+                else:
+                    least = min(least, d)
+        return least, gaps
+
+    def route_warnings(self, p: Proposal) -> list[str]:
+        """What the approver must know about the water on the routes that `p` orders, seen from
+        where the vehicles are now."""
+        if self.seabed_m is None or p.status != "OPEN":
+            return []
+        fixes = {c.target: self.engine.tracks[c.target].dr.fix for c in p.commands}
+        key = {a: f and (round(f[0], -1), round(f[1], -1)) for a, f in fixes.items()}
+        if (old := self._warned.get(p.proposal_id)) is not None and old[0] == key:
+            return old[1]
+        out: list[str] = []
+        for c in p.commands:
+            if c.type == "RETURN_HOME":
+                out += self._return_warnings(c.target, c.params.get("depth_m"))
+        for a in dict.fromkeys(c.target for c in p.commands if c.type == "ASSIGN_TASK"):
+            lanes = [c for c in p.commands if c.target == a and c.type == "ASSIGN_TASK"]
+            out += self._lane_warnings(a, lanes)
+        self._warned[p.proposal_id] = (key, out)
+        return out
+
+    def _afloat(self, asset_id: str) -> list[Vec2]:
+        dr = self.engine.tracks[asset_id].dr
+        return [x for x in (dr.fix and dr.fix[:2], dr.home) if x is not None]
+
+    def _return_warnings(self, target: str, depth_m: float | None) -> list[str]:
+        dr, d = self.engine.tracks[target].dr, depth_m or 0.0
+        if dr.fix is None or dr.home is None:
+            return []
+        points: list[Vec2] = [dr.fix[:2], dr.home]
+        water = self._least_water(points, self._afloat(target) if d <= 0 else None)
+        return [] if water is None else _say(f"{target} 귀환 길", *water, d)
+
+    def _lane_warnings(self, asset_id: str, lanes: list[Command]) -> list[str]:
+        if (d := self.travel_depth_m.get(asset_id)) is None:
+            return []
+        afloat = self._afloat(asset_id)
+        idle = not any(
+            t.assignee == asset_id and t.status in ("ASSIGNED", "ACTIVE")
+            for t in self.tasks.values()
         )
+        last = [afloat[0]] if idle and self.engine.tracks[asset_id].dr.fix is not None else []
+        bad: dict[str, list[str]] = {}
+        for c in lanes:
+            lane: list[Vec2] = [(float(x[0]), float(x[1])) for x in c.params["lane"]]
+            water = self._least_water([*last, *lane], afloat if d <= 0 else None)
+            last = lane[-1:]
+            for w in _say("", *water, d) if water is not None else []:
+                bad.setdefault(w, []).append(str(c.params["task_id"]))
+        return [f"{asset_id} 측선 {', '.join(ids)}{w}" for w, ids in bad.items()]
 
     def is_disarmed(self, asset_id: str) -> bool:
         """Only when the vehicle says so; not every vehicle reports it."""
