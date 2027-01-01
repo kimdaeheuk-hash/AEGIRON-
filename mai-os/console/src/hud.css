@@ -236,6 +236,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .prop::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: repeating-linear-gradient(-45deg, var(--warn) 0 4px, transparent 4px 8px); }
 .prop h3 { margin: 0 0 4px; font: 700 14px/1.25 var(--hud); letter-spacing: .03em; }
 .prop p { margin: 0 0 8px; font-size: 11.5px; color: var(--soft); }
+.prop .warns { margin: 0 0 9px; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12px; line-height: 1.35; color: var(--bad); }
+.prop .warns li { padding-left: 15px; position: relative; }
+.prop .warns li::before { content: ''; position: absolute; left: 0; top: .22em; border: 5px solid transparent; border-top: 0; border-bottom: 9px solid var(--bad); }
 .prop .btns { display: flex; gap: 8px; }
 .pri { min-width: 96px; background: var(--accent); color: var(--surface); border-color: var(--accent); font-weight: 700; box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 45%, transparent); }
 .pri:hover:not(:disabled) { box-shadow: 0 0 30px color-mix(in srgb, var(--accent) 65%, transparent); }

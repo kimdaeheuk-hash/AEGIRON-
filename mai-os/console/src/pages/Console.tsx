@@ -192,6 +192,7 @@ export default function Console() {
         onDecide={(id, d) => void decide(id, d)}
       />
       <PlanPanel
+        chart={seabed?.source}
         tasks={tasks}
         colors={colors}
         selected={selected}
